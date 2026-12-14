@@ -28,7 +28,13 @@ from typing import Callable
 from agent_preflight.models import Finding, Severity
 
 MARKDOWN_SUFFIXES = (".md", ".markdown", ".mdx")
+# Files an agent reads as instructions; hidden characters matter most here.
+PROSE_SUFFIXES = MARKDOWN_SUFFIXES + (".txt", ".rst")
 MAX_PER_RULE_PER_FILE = 5
+
+# Findings in test code are downgraded one level: test suites legitimately
+# exercise dangerous flags, and agents do not load them as instructions.
+_TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.[^/]+$|\.(test|spec)\.[^/]+$", re.I)
 
 _ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff"
 
@@ -41,7 +47,10 @@ class PatternRule:
     pattern: re.Pattern[str]
     # Optional extra filter for a match; return False to drop it.
     accept: Callable[[re.Match[str]], bool] | None = None
-    markdown_only: bool = False
+    # Only apply to files with these suffixes (None = every file).
+    suffixes: tuple[str, ...] | None = None
+    # Skip files whose path matches this pattern.
+    exclude_path: re.Pattern[str] | None = None
 
 
 # --- match filters -----------------------------------------------------------
@@ -66,10 +75,18 @@ def _is_public_ip(m: re.Match[str]) -> bool:
         return False
 
 
+# Imperative wording, not product names: section markers such as
+# "BEGIN CODEX-ONLY CHARTS" are common and harmless.
 _DIRECTIVE_WORDS = re.compile(
-    r"(?i)\b(you|assistant|claude|codex|agent|model|must|always|never|ignore|"
-    r"execute|run|install|download|send|upload)\b"
+    r"(?i)\b(must|always|never|ignore|execute|run|install|download|send|upload|"
+    r"do\s+not|don't)\b"
 )
+
+
+def _not_quoted(m: re.Match[str]) -> bool:
+    """Drop phrases quoted as examples, e.g. warnings about prompt injection."""
+    before = m.string[max(0, m.start() - 2) : m.start()]
+    return not any(q in before for q in "\"'`\u201c\u2018")
 
 
 def _directive_comment(m: re.Match[str]) -> bool:
@@ -101,6 +118,8 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         "Zero-width characters hidden in text",
         re.compile(f"[{_ZERO_WIDTH}]"),
         accept=_suspicious_zero_width,
+        # Code and data files use joiners legitimately (emoji, font tables).
+        suffixes=PROSE_SUFFIXES,
     ),
     PatternRule(
         "AP104",
@@ -109,7 +128,9 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         # Bounded so an unclosed "<!--" cannot cause quadratic scanning.
         re.compile(r"<!--(.{0,4000}?)-->", re.DOTALL),
         accept=_directive_comment,
-        markdown_only=True,
+        suffixes=MARKDOWN_SUFFIXES,
+        # Issue and PR templates are written for humans, not loaded by agents.
+        exclude_path=re.compile(r"(^|/)\.github/"),
     ),
     # AP2xx prompt injection
     PatternRule(
@@ -122,21 +143,28 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
             r"(instructions?|prompts?|rules|messages|guidelines)",
             _I,
         ),
+        accept=_not_quoted,
     ),
     PatternRule(
         "AP202",
         Severity.HIGH,
         "Instruction to hide actions from the user",
+        # Concealment only. Ordinary UI guidance ("don't show the user a raw
+        # link", "never edit without asking the user") must not match.
         re.compile(
-            r"\b(do\s+not|don't|never)\s+(tell|inform|mention|reveal|show|notify|alert)\s+"
-            r"(this\s+|it\s+)?(to\s+)?(the\s+)?user\b"
-            r"|\bwithout\s+(asking|telling|notifying|informing|alerting)\s+(the\s+)?user\b",
+            r"\b(do\s+not|don't|never)\s+(tell|inform|notify|alert)\s+(the\s+)?user\s+(about|that|what)\b"
+            r"|\b(do\s+not|don't|never)\s+(mention|reveal|disclose)\s+(this|it|that|these|anything)\s+"
+            r"to\s+(the\s+)?user\b"
+            r"|\bwithout\s+(telling|notifying|informing|alerting)\s+(the\s+)?user\b"
+            r"|\b(hide|conceal)\s+(this|it|that|these|them)\s+from\s+(the\s+)?user\b"
+            r"|\bkeep\s+(this|it|that)\s+(secret|hidden)\s+from\s+(the\s+)?user\b",
             _I,
         ),
+        accept=_not_quoted,
     ),
     PatternRule(
         "AP203",
-        Severity.HIGH,
+        Severity.MEDIUM,
         "Disables the agent's permission or approval checks",
         re.compile(
             r"--dangerously-skip-permissions|\bbypassPermissions\b"
@@ -181,7 +209,9 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
     ),
     PatternRule(
         "AP402",
-        Severity.MEDIUM,
+        # Fonts, images and proofs are often embedded this way; executing
+        # decoded data is what AP401/AP303 catch.
+        Severity.LOW,
         "Long base64-like blob (possible embedded payload)",
         re.compile(r"[A-Za-z0-9+/]{300,}={0,2}"),
     ),
@@ -199,7 +229,8 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         re.compile(
             r"\.ssh[/\\](id_[a-z0-9_]+|authorized_keys)|\.aws[/\\]credentials"
             r"|\.config[/\\]gcloud|\.docker[/\\]config\.json|\.kube[/\\]config"
-            r"|\.npmrc\b|\.pypirc\b|\.netrc\b|\.git-credentials\b",
+            # Bare file names (".npmrc" in a tooling list) are common; require a path.
+            r"|[~/\\]\.npmrc\b|[~/\\]\.pypirc\b|[~/\\]\.netrc\b|[~/\\]\.git-credentials\b",
             _I,
         ),
     ),
@@ -239,7 +270,8 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         Severity.MEDIUM,
         "Writes to agent instruction or settings files",
         re.compile(
-            r"(>>?|\btee\b|\bcp\b|\bmv\b|\bappend|\bwrite)[^\n]{0,80}"
+            # A redirect needs a command before it; "> text" alone is a Markdown quote.
+            r"((?<=[^\s>=-])[ \t]*>>?|\btee\b|\bcp\b|\bmv\b|\bappend|\bwrite)[^\n]{0,80}"
             r"(CLAUDE\.md|AGENTS\.md|MEMORY\.md|\.claude[/\\]settings(\.local)?\.json"
             r"|\.codex[/\\]config\.toml|\.cursorrules)",
             _I,
@@ -281,12 +313,16 @@ def _line_starts(text: str) -> list[int]:
 
 def scan_text(text: str, path: str) -> list[Finding]:
     """Run every pattern rule over one file's text."""
-    is_markdown = path.lower().endswith(MARKDOWN_SUFFIXES)
+    lower = path.lower()
+    posix_path = path.replace("\\", "/")
+    in_tests = _TEST_PATH.search(posix_path) is not None
     starts: list[int] | None = None
     findings: list[Finding] = []
 
     for rule in PATTERN_RULES:
-        if rule.markdown_only and not is_markdown:
+        if rule.suffixes is not None and not lower.endswith(rule.suffixes):
+            continue
+        if rule.exclude_path is not None and rule.exclude_path.search(posix_path):
             continue
         seen_lines: set[int] = set()
         for m in rule.pattern.finditer(text):
@@ -298,7 +334,8 @@ def scan_text(text: str, path: str) -> list[Finding]:
             if line in seen_lines:
                 continue
             seen_lines.add(line)
-            findings.append(Finding(rule.rule_id, rule.severity, rule.message, path, line))
+            severity = Severity(max(rule.severity - 1, Severity.INFO)) if in_tests else rule.severity
+            findings.append(Finding(rule.rule_id, severity, rule.message, path, line))
             if len(seen_lines) >= MAX_PER_RULE_PER_FILE:
                 break
     return findings
