@@ -1,0 +1,10 @@
+{
+  "name": "agent-preflight",
+  "version": "0.1.0",
+  "description": "Checks GitHub repositories and agent skills for risk signals before Claude Code installs or runs them",
+  "author": {
+    "name": "oceanpinnacle"
+  },
+  "license": "Apache-2.0",
+  "keywords": ["security", "supply-chain", "skills", "malware", "hooks"]
+}

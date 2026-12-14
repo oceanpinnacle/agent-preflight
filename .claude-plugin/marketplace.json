@@ -1,0 +1,13 @@
+{
+  "name": "agent-preflight",
+  "owner": {
+    "name": "oceanpinnacle"
+  },
+  "plugins": [
+    {
+      "name": "agent-preflight",
+      "source": "./",
+      "description": "Checks GitHub repositories and agent skills for risk signals before Claude Code installs or runs them"
+    }
+  ]
+}

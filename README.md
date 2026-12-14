@@ -23,7 +23,44 @@ your machine.
 4. **Update pinning** — record a hash at install time and re-scan only the
    changed files when a skill is updated.
 
-## Usage
+## Install as a Claude Code plugin
+
+Requires Python 3.10+ on `PATH` as `python3` or `python`. No packages are
+installed; the hook runs straight from the plugin directory.
+
+```text
+/plugin install agent-preflight --marketplace oceanpinnacle/agent-preflight
+```
+
+Or in two steps:
+
+```text
+/plugin marketplace add oceanpinnacle/agent-preflight
+/plugin install agent-preflight@agent-preflight
+```
+
+To try it for one session from a local checkout:
+
+```sh
+claude --plugin-dir path/to/agent-preflight
+```
+
+### What the hook does
+
+| When | What happens |
+|---|---|
+| Before a Bash command (`PreToolUse`) | Finds code the command is about to fetch from GitHub (`git clone`, `gh repo clone`, `npx skills add`, `claude plugin marketplace add`, `pip`/`npm`/`uvx` installs from GitHub), checks each repository's reputation, and applies high-confidence rules to the command itself (`curl \| sh`, decoded payloads piped to a shell, ...). Risk signals → you are asked to confirm. Strong signals → the command is denied and Claude is told why. |
+| After a `git clone` (`PostToolUse`) | Statically scans the cloned directory and warns Claude and you before any of that code is used. |
+
+The hook never auto-approves anything: when it finds nothing, it stays silent
+and Claude Code's normal permission prompts apply. If GitHub is unreachable or
+the hook itself fails, it lets the command through (fail open). Set
+`AGENT_PREFLIGHT_OFFLINE=1` to skip all network lookups.
+
+**Known gap:** slash commands such as `/plugin install` cannot be intercepted
+by hooks. Installed skills will be covered by a session-start scan (planned).
+
+## Command-line usage
 
 ```sh
 agent-preflight scan path/to/skill          # human-readable report
