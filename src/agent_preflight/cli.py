@@ -35,7 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("repo", help="GitHub URL or owner/name")
     check.add_argument("--json", action="store_true", help="print the report as JSON")
 
-    sub.add_parser("hook", help="run as a Claude Code PreToolUse hook (reads JSON on stdin)")
+    sub.add_parser("hook", help="run as a Claude Code hook (reads the hook event JSON on stdin)")
 
     return parser
 
@@ -80,5 +80,10 @@ def main(argv: list[str] | None = None, *, client: Client | None = None) -> int:
     if args.command == "check":
         return _cmd_check(args.repo, as_json=args.json, client=client)
 
-    print(f"agent-preflight: '{args.command}' is not implemented yet", file=sys.stderr)
+    if args.command == "hook":
+        from agent_preflight.hook import run
+
+        return run()
+
+    print(f"agent-preflight: unknown command '{args.command}'", file=sys.stderr)
     return EXIT_USAGE

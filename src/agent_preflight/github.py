@@ -75,8 +75,9 @@ class Client(Protocol):
 
 
 class GitHubClient:
-    def __init__(self, token: str | None = None):
+    def __init__(self, token: str | None = None, timeout: float = TIMEOUT_SECONDS):
         self._token = token if token is not None else (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
+        self._timeout = timeout
 
     def get_json(self, path: str, params: dict[str, str] | None = None) -> Any:
         url = API_ROOT + path
@@ -89,7 +90,7 @@ class GitHubClient:
         if self._token:
             req.add_header("Authorization", f"Bearer {self._token}")
         try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
+            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
                 body = resp.read(MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as exc:
             if exc.code in (403, 429) and exc.headers.get("x-ratelimit-remaining") == "0":

@@ -1,0 +1,194 @@
+"""Claude Code hook entry point.
+
+PreToolUse (Bash):
+    Before a command runs, look for code it is about to fetch from GitHub and
+    check the repository's reputation; also apply the high-confidence static
+    rules to the command line itself. Risky commands get an "ask" (the user
+    confirms) or a "deny" (Claude is told why). Commands with no risk signals
+    produce no output, so Claude Code's normal permission flow is unchanged:
+    this hook never auto-approves anything.
+
+PostToolUse (Bash):
+    After a ``git clone`` finished, statically scan the cloned directory and
+    warn Claude and the user before any of that code is used.
+
+The hook fails open: if its own input is unreadable or GitHub is unreachable,
+it says so but does not block the user's work.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import replace
+from typing import Any
+
+from agent_preflight.commands import find_install_targets
+from agent_preflight.github import Client, GitHubClient, GitHubError
+from agent_preflight.models import Finding, Report, Severity, Verdict
+from agent_preflight.reputation import check_repo, typosquat_target
+from agent_preflight.rules import scan_text
+from agent_preflight.scanner import scan_path
+
+MAX_STDIN_BYTES = 1024 * 1024
+MAX_FINDINGS_IN_MESSAGE = 8
+HOOK_HTTP_TIMEOUT = 5
+OFFLINE_ENV = "AGENT_PREFLIGHT_OFFLINE"
+
+# Static rules that are precise enough to judge a command line on its own.
+# Rules such as "writes CLAUDE.md" are left out: the agent does that legitimately.
+COMMAND_RULES = frozenset({"AP101", "AP102", "AP203", "AP301", "AP302", "AP303", "AP403", "AP601", "AP801"})
+
+
+def _format_findings(report: Report) -> str:
+    ordered = sorted(report.findings, key=lambda f: -f.severity)
+    lines = []
+    for f in ordered[:MAX_FINDINGS_IN_MESSAGE]:
+        where = f" {f.location()}" if f.location() else ""
+        lines.append(f"- [{str(f.severity).upper()}] {f.rule_id}{where}: {f.message}")
+    hidden = len(ordered) - MAX_FINDINGS_IN_MESSAGE
+    if hidden > 0:
+        lines.append(f"- ... and {hidden} more")
+    return "\n".join(lines)
+
+
+def _offline() -> bool:
+    return os.environ.get(OFFLINE_ENV, "").strip().lower() in ("1", "true", "yes")
+
+
+def assess_command(command: str, cwd: str | None, client: Client | None) -> Report:
+    """Build a report for a Bash command that is about to run."""
+    report = Report(target="command")
+
+    for f in scan_text(command, "command"):
+        if f.rule_id in COMMAND_RULES:
+            report.add(replace(f, line=None))
+
+    for target in find_install_targets(command, cwd):
+        name = target.repo.full_name
+        found: list[Finding] = []
+        if client is None:
+            found.append(Finding("HK002", Severity.INFO, "Reputation check skipped (offline mode)", name))
+        else:
+            try:
+                found.extend(replace(f, file=name) for f in check_repo(target.repo, client).findings)
+            except GitHubError as exc:
+                found.append(Finding("HK001", Severity.INFO, f"Could not check reputation: {exc}", name))
+
+        # Name imitation needs no network, so check it even when GitHub is unreachable.
+        imitated = typosquat_target(target.repo)
+        if imitated and not any(f.rule_id == "RP108" for f in found):
+            found.append(
+                Finding("RP108", Severity.HIGH, f"Name closely imitates the well-known repository {imitated}", name)
+            )
+        report.extend(found)
+    return report
+
+
+def pre_tool_use(event: dict[str, Any], client: Client | None) -> dict[str, Any] | None:
+    if event.get("tool_name") != "Bash":
+        return None
+    command = (event.get("tool_input") or {}).get("command")
+    if not isinstance(command, str) or not command.strip():
+        return None
+
+    report = assess_command(command, event.get("cwd"), client)
+    verdict = report.verdict
+    if verdict is Verdict.ALLOW:
+        return None  # stay silent: never auto-approve
+
+    details = _format_findings(report)
+    if verdict is Verdict.BLOCK:
+        decision = "deny"
+        reason = (
+            "agent-preflight blocked this command because of strong risk signals:\n"
+            f"{details}\n"
+            "Do not try to run it another way. Tell the user what was found and let them decide."
+        )
+    else:
+        decision = "ask"
+        reason = f"agent-preflight found risk signals in this command:\n{details}"
+
+    output: dict[str, Any] = {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": decision,
+            # Shown to the user for "ask", and to Claude for "deny".
+            "permissionDecisionReason": reason,
+        }
+    }
+    if decision == "deny":
+        output["systemMessage"] = f"agent-preflight blocked a command:\n{details}"
+    return output
+
+
+def post_tool_use(event: dict[str, Any]) -> dict[str, Any] | None:
+    if event.get("tool_name") != "Bash":
+        return None
+    command = (event.get("tool_input") or {}).get("command")
+    if not isinstance(command, str):
+        return None
+
+    reports = []
+    for target in find_install_targets(command, event.get("cwd")):
+        if target.kind != "git-clone" or not target.destination or not os.path.isdir(target.destination):
+            continue
+        report = scan_path(target.destination)
+        if report.verdict is not Verdict.ALLOW:
+            reports.append((target, report))
+    if not reports:
+        return None
+
+    parts = []
+    for target, report in reports:
+        parts.append(
+            f"{target.repo.full_name} (cloned to {target.destination}): verdict {str(report.verdict).upper()}\n"
+            f"{_format_findings(report)}"
+        )
+    body = "\n\n".join(parts)
+    # The clone already happened, so this cannot stop it; it tells Claude
+    # (additionalContext) and the user (systemMessage) before the code is used.
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": (
+                "agent-preflight scanned the repository that was just cloned and found risk signals:\n"
+                f"{body}\n"
+                "Do not run, install or import code from it until the user has reviewed these findings."
+            ),
+        },
+        "systemMessage": f"agent-preflight: risk signals in cloned repository\n{body}",
+    }
+
+
+def handle(raw: str, client: Client | None = None) -> dict[str, Any] | None:
+    """Process one hook event. Returns the JSON to print, or None for no output."""
+    try:
+        event = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(event, dict):
+        return None
+
+    name = event.get("hook_event_name")
+    if name == "PreToolUse":
+        if client is None and not _offline():
+            client = GitHubClient(timeout=HOOK_HTTP_TIMEOUT)
+        return pre_tool_use(event, client)
+    if name == "PostToolUse":
+        return post_tool_use(event)
+    return None
+
+
+def run() -> int:
+    """Entry point for ``agent-preflight hook``. Always exits 0 (fail open)."""
+    try:
+        raw = sys.stdin.buffer.read(MAX_STDIN_BYTES).decode("utf-8", errors="replace")
+        output = handle(raw)
+    except Exception as exc:  # never break the user's session because of a bug here
+        print(f"agent-preflight hook error: {type(exc).__name__}", file=sys.stderr)
+        return 0
+    if output is not None:
+        sys.stdout.write(json.dumps(output))
+    return 0
