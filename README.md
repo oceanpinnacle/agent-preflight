@@ -23,6 +23,18 @@ your machine.
 4. **Update pinning** — record a hash at install time and re-scan only the
    changed files when a skill is updated.
 
+## Usage
+
+```sh
+agent-preflight scan path/to/skill          # human-readable report
+agent-preflight scan --json path/to/skill   # machine-readable report
+```
+
+Exit codes: `0` no notable risk signals, `1` risk signals found, `2` usage error.
+
+The scanner only reads files. It never executes, imports or builds anything
+from the target, and it does not follow symbolic links.
+
 ## What this tool does not do
 
 `agent-preflight` reports **risk signals**, not a guarantee of safety. A clean

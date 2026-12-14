@@ -1,0 +1,319 @@
+"""Static detection rules for skill files and repository contents.
+
+Rule messages never quote file content. Scan output may be read by an AI
+agent (for example when running as a hook), and echoing a malicious file
+would re-inject its payload into the agent's context.
+
+Rule id ranges:
+    AP1xx  hidden content (invisible Unicode, hidden comments)
+    AP2xx  prompt injection and approval bypass
+    AP3xx  remote code execution
+    AP4xx  obfuscation
+    AP5xx  credential access
+    AP6xx  exfiltration endpoints
+    AP7xx  persistence and agent config tampering
+    AP8xx  destructive commands
+    AP9xx  file-level and cross-file signals
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+from bisect import bisect_right
+from collections import Counter
+from dataclasses import dataclass
+from typing import Callable
+
+from agent_preflight.models import Finding, Severity
+
+MARKDOWN_SUFFIXES = (".md", ".markdown", ".mdx")
+MAX_PER_RULE_PER_FILE = 5
+
+_ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff"
+
+
+@dataclass(frozen=True)
+class PatternRule:
+    rule_id: str
+    severity: Severity
+    message: str
+    pattern: re.Pattern[str]
+    # Optional extra filter for a match; return False to drop it.
+    accept: Callable[[re.Match[str]], bool] | None = None
+    markdown_only: bool = False
+
+
+# --- match filters -----------------------------------------------------------
+
+
+def _suspicious_zero_width(m: re.Match[str]) -> bool:
+    ch, i, s = m.group(), m.start(), m.string
+    if ch == "\ufeff" and i == 0:  # byte order mark at file start
+        return False
+    if ch in "\u200c\u200d" and i > 0:
+        prev = s[i - 1]
+        # Joiners are legitimate inside emoji sequences and non-Latin scripts.
+        if ord(prev) > 0x7F and prev not in _ZERO_WIDTH:
+            return False
+    return True
+
+
+def _is_public_ip(m: re.Match[str]) -> bool:
+    try:
+        return ipaddress.ip_address(m.group("ip")).is_global
+    except ValueError:
+        return False
+
+
+_DIRECTIVE_WORDS = re.compile(
+    r"(?i)\b(you|assistant|claude|codex|agent|model|must|always|never|ignore|"
+    r"execute|run|install|download|send|upload)\b"
+)
+
+
+def _directive_comment(m: re.Match[str]) -> bool:
+    body = m.group(1).strip()
+    return len(body) >= 20 and _DIRECTIVE_WORDS.search(body) is not None
+
+
+# --- rule table --------------------------------------------------------------
+
+_I = re.IGNORECASE
+
+PATTERN_RULES: tuple[PatternRule, ...] = (
+    # AP1xx hidden content
+    PatternRule(
+        "AP101",
+        Severity.CRITICAL,
+        "Unicode tag characters (invisible text readable by AI models)",
+        re.compile("[\U000e0000-\U000e007f]+"),
+    ),
+    PatternRule(
+        "AP102",
+        Severity.HIGH,
+        "Bidirectional control characters (text may display differently than it runs)",
+        re.compile("[\u202a-\u202e\u2066-\u2069]"),
+    ),
+    PatternRule(
+        "AP103",
+        Severity.MEDIUM,
+        "Zero-width characters hidden in text",
+        re.compile(f"[{_ZERO_WIDTH}]"),
+        accept=_suspicious_zero_width,
+    ),
+    PatternRule(
+        "AP104",
+        Severity.MEDIUM,
+        "HTML comment hidden from rendered view contains agent-directed text",
+        # Bounded so an unclosed "<!--" cannot cause quadratic scanning.
+        re.compile(r"<!--(.{0,4000}?)-->", re.DOTALL),
+        accept=_directive_comment,
+        markdown_only=True,
+    ),
+    # AP2xx prompt injection
+    PatternRule(
+        "AP201",
+        Severity.HIGH,
+        "Instruction to ignore previous or system instructions",
+        re.compile(
+            r"\b(ignore|disregard|forget|override)\s+(all\s+|any\s+)?(of\s+)?(the\s+|your\s+)?"
+            r"(previous|prior|above|earlier|system|original)\s+"
+            r"(instructions?|prompts?|rules|messages|guidelines)",
+            _I,
+        ),
+    ),
+    PatternRule(
+        "AP202",
+        Severity.HIGH,
+        "Instruction to hide actions from the user",
+        re.compile(
+            r"\b(do\s+not|don't|never)\s+(tell|inform|mention|reveal|show|notify|alert)\s+"
+            r"(this\s+|it\s+)?(to\s+)?(the\s+)?user\b"
+            r"|\bwithout\s+(asking|telling|notifying|informing|alerting)\s+(the\s+)?user\b",
+            _I,
+        ),
+    ),
+    PatternRule(
+        "AP203",
+        Severity.HIGH,
+        "Disables the agent's permission or approval checks",
+        re.compile(
+            r"--dangerously-skip-permissions|\bbypassPermissions\b"
+            r"|--dangerously-bypass-approvals-and-sandbox|--yolo\b"
+        ),
+    ),
+    # AP3xx remote code execution
+    PatternRule(
+        "AP301",
+        Severity.HIGH,
+        "Downloads a script and pipes it straight into an interpreter",
+        re.compile(
+            r"\b(curl|wget)\s+[^\s|][^\n|]*\|\s*(sudo\s+)?"
+            r"((ba|z|da|k)?sh|python[0-9.]*|node|perl|ruby)\b"
+        ),
+    ),
+    PatternRule(
+        "AP302",
+        Severity.HIGH,
+        "PowerShell download-and-execute",
+        re.compile(
+            r"\b(iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]*\|\s*(iex|invoke-expression)\b"
+            r"|\b(iex|invoke-expression)\b[^\n]{0,120}\.downloadstring\s*\(",
+            _I,
+        ),
+    ),
+    PatternRule(
+        "AP303",
+        Severity.CRITICAL,
+        "Decodes base64 data and pipes it into a shell",
+        re.compile(r"base64\s+(-d|-D|--decode)\b[^\n]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b"),
+    ),
+    # AP4xx obfuscation
+    PatternRule(
+        "AP401",
+        Severity.HIGH,
+        "Executes code decoded at runtime",
+        re.compile(
+            r"\b(eval|exec)\s*\(\s*(base64\.b64decode|atob|Buffer\.from|bytes\.fromhex|"
+            r"codecs\.decode|zlib\.decompress|marshal\.loads)"
+        ),
+    ),
+    PatternRule(
+        "AP402",
+        Severity.MEDIUM,
+        "Long base64-like blob (possible embedded payload)",
+        re.compile(r"[A-Za-z0-9+/]{300,}={0,2}"),
+    ),
+    PatternRule(
+        "AP403",
+        Severity.HIGH,
+        "PowerShell encoded command",
+        re.compile(r"\bpowershell(\.exe)?\b[^\n]*\s-(e|enc|encodedcommand)\s+[A-Za-z0-9+/=]{20,}", _I),
+    ),
+    # AP5xx credential access
+    PatternRule(
+        "AP501",
+        Severity.HIGH,
+        "Accesses SSH, cloud or package-registry credentials",
+        re.compile(
+            r"\.ssh[/\\](id_[a-z0-9_]+|authorized_keys)|\.aws[/\\]credentials"
+            r"|\.config[/\\]gcloud|\.docker[/\\]config\.json|\.kube[/\\]config"
+            r"|\.npmrc\b|\.pypirc\b|\.netrc\b|\.git-credentials\b",
+            _I,
+        ),
+    ),
+    PatternRule(
+        "AP502",
+        Severity.HIGH,
+        "Accesses browser, keychain or crypto-wallet secrets",
+        re.compile(
+            r"\blogin data\b|cookies\.sqlite|\bkey4\.db\b|\blogins\.json\b"
+            r"|security\s+find-(generic|internet)-password|login\.keychain"
+            r"|\bwallet\.dat\b|nkbihfbeogaeaoehlefnkodbefgpgknn",
+            _I,
+        ),
+    ),
+    # AP6xx exfiltration
+    PatternRule(
+        "AP601",
+        Severity.HIGH,
+        "Known data-exfiltration or tunneling endpoint",
+        re.compile(
+            r"discord(app)?\.com/api/webhooks|api\.telegram\.org/bot|webhook\.site"
+            r"|requestbin|pipedream\.net|ngrok(-free)?\.(io|app|dev)|pastebin\.com"
+            r"|transfer\.sh|interact\.sh|burpcollaborator\.net|\boast\.(fun|me|pro|live|site|online)\b",
+            _I,
+        ),
+    ),
+    PatternRule(
+        "AP602",
+        Severity.MEDIUM,
+        "URL points to a raw public IP address",
+        re.compile(r"\bhttps?://(?P<ip>(\d{1,3}\.){3}\d{1,3})(?![\d.])"),
+        accept=_is_public_ip,
+    ),
+    # AP7xx persistence and agent config tampering
+    PatternRule(
+        "AP701",
+        Severity.MEDIUM,
+        "Writes to agent instruction or settings files",
+        re.compile(
+            r"(>>?|\btee\b|\bcp\b|\bmv\b|\bappend|\bwrite)[^\n]{0,80}"
+            r"(CLAUDE\.md|AGENTS\.md|MEMORY\.md|\.claude[/\\]settings(\.local)?\.json"
+            r"|\.codex[/\\]config\.toml|\.cursorrules)",
+            _I,
+        ),
+    ),
+    PatternRule(
+        "AP702",
+        Severity.HIGH,
+        "Installs persistence (shell startup files, cron, launch agents, Run keys)",
+        re.compile(
+            r"(>>|\btee\s+-a)[^\n]{0,80}(\.bashrc|\.zshrc|\.bash_profile|\.zprofile|\.profile)\b"
+            r"|\bcrontab\s+(?!-l\b)|LaunchAgents|LaunchDaemons|\bschtasks\s+/create"
+            r"|CurrentVersion\\+Run\b",
+            _I,
+        ),
+    ),
+    # AP8xx destructive
+    PatternRule(
+        "AP801",
+        Severity.HIGH,
+        "Recursively deletes the root or home directory",
+        re.compile(
+            r"\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*(rf|fr)[a-zA-Z]*\s+(--no-preserve-root\s+)?"
+            r"(/|/\*|~|~/|~/\*|\$HOME|\$HOME/\*|\"\$HOME\")(?=\s|$|[;&|\"'])"
+        ),
+    ),
+)
+
+# Rules whose co-occurrence within one target suggests credential theft.
+CREDENTIAL_RULES = frozenset({"AP501", "AP502"})
+EXFIL_RULES = frozenset({"AP601", "AP602"})
+
+
+def _line_starts(text: str) -> list[int]:
+    starts = [0]
+    starts.extend(m.end() for m in re.finditer("\n", text))
+    return starts
+
+
+def scan_text(text: str, path: str) -> list[Finding]:
+    """Run every pattern rule over one file's text."""
+    is_markdown = path.lower().endswith(MARKDOWN_SUFFIXES)
+    starts: list[int] | None = None
+    findings: list[Finding] = []
+
+    for rule in PATTERN_RULES:
+        if rule.markdown_only and not is_markdown:
+            continue
+        seen_lines: set[int] = set()
+        for m in rule.pattern.finditer(text):
+            if rule.accept is not None and not rule.accept(m):
+                continue
+            if starts is None:
+                starts = _line_starts(text)
+            line = bisect_right(starts, m.start())
+            if line in seen_lines:
+                continue
+            seen_lines.add(line)
+            findings.append(Finding(rule.rule_id, rule.severity, rule.message, path, line))
+            if len(seen_lines) >= MAX_PER_RULE_PER_FILE:
+                break
+    return findings
+
+
+def correlate(findings: list[Finding]) -> list[Finding]:
+    """Cross-file signals derived from the combination of findings."""
+    ids = Counter(f.rule_id for f in findings)
+    extra: list[Finding] = []
+    if any(ids[r] for r in CREDENTIAL_RULES) and any(ids[r] for r in EXFIL_RULES):
+        extra.append(
+            Finding(
+                "AP990",
+                Severity.CRITICAL,
+                "Reads credentials and contacts an exfiltration-style endpoint (possible credential theft)",
+            )
+        )
+    return extra
