@@ -30,4 +30,4 @@ result does not mean a skill is safe. Always review what you install.
 
 ## License
 
-TBD
+Licensed under the [Apache License 2.0](LICENSE).
