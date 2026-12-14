@@ -23,6 +23,18 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/scripts/hook.py\" || python -I \"${CLAUDE_PLUGIN_ROOT}/scripts/hook.py\"",
+            "timeout": 120
+          }
+        ]
+      }
     ]
   }
 }

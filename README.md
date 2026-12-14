@@ -51,14 +51,16 @@ claude --plugin-dir path/to/agent-preflight
 |---|---|
 | Before a Bash command (`PreToolUse`) | Finds code the command is about to fetch from GitHub (`git clone`, `gh repo clone`, `npx skills add`, `claude plugin marketplace add`, `pip`/`npm`/`uvx` installs from GitHub), checks each repository's reputation, and applies high-confidence rules to the command itself (`curl \| sh`, decoded payloads piped to a shell, ...). Risk signals → you are asked to confirm. Strong signals → the command is denied and Claude is told why. |
 | After a `git clone` (`PostToolUse`) | Statically scans the cloned directory and warns Claude and you before any of that code is used. |
+| Session start (`SessionStart`) | Audits installed skills and plugins (`~/.claude/skills`, `~/.claude/plugins`, `~/.codex/...`, the project's `.claude/skills`). Each one is pinned by file hashes; new ones are scanned in full, updated ones only in the changed files. Risky new or updated skills are reported to Claude and you. |
 
 The hook never auto-approves anything: when it finds nothing, it stays silent
 and Claude Code's normal permission prompts apply. If GitHub is unreachable or
 the hook itself fails, it lets the command through (fail open). Set
 `AGENT_PREFLIGHT_OFFLINE=1` to skip all network lookups.
 
-**Known gap:** slash commands such as `/plugin install` cannot be intercepted
-by hooks. Installed skills will be covered by a session-start scan (planned).
+Slash commands such as `/plugin install` cannot be intercepted by hooks; the
+session-start audit is what covers them. The first audit records a baseline
+and can take a little while; later sessions only hash files (about a second).
 
 ## Command-line usage
 
@@ -67,6 +69,7 @@ agent-preflight scan path/to/skill          # human-readable report
 agent-preflight scan --json path/to/skill   # machine-readable report
 agent-preflight check owner/name            # GitHub reputation signals
 agent-preflight check https://github.com/owner/name --json
+agent-preflight audit                       # installed skills/plugins, pinned by hash
 ```
 
 `check` reads repository metadata only, so it works before anything is
