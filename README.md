@@ -28,7 +28,13 @@ your machine.
 ```sh
 agent-preflight scan path/to/skill          # human-readable report
 agent-preflight scan --json path/to/skill   # machine-readable report
+agent-preflight check owner/name            # GitHub reputation signals
+agent-preflight check https://github.com/owner/name --json
 ```
+
+`check` reads repository metadata only, so it works before anything is
+downloaded. It uses the public GitHub API (60 requests/hour); set
+`GITHUB_TOKEN` to raise the limit.
 
 Exit codes: `0` no notable risk signals, `1` risk signals found, `2` usage error.
 
