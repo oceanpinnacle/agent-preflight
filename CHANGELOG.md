@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `scan` lists what runs, or is allowed to run, without asking you: plugin
+  hooks, MCP and language servers, monitors, commands inside skills,
+  `allowed-tools`, project settings, install scripts, and VS Code and dev
+  container tasks. The list is information and does not change the verdict.
 - The post-clone scan now says when it could not finish. It scans the riskiest
   files first, stops itself after 45 seconds, reports what it found so far,
   and asks Claude to run the full scan, which has no time limit. Before this,

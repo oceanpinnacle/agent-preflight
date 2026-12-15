@@ -36,6 +36,15 @@ class Verdict(IntEnum):
 
 
 @dataclass(frozen=True)
+class AutoRun:
+    """One thing that runs, or is allowed to run, without a question (see ``autorun.py``)."""
+
+    when: str
+    what: str
+    file: str
+
+
+@dataclass(frozen=True)
 class Finding:
     """A single risk signal produced by a check."""
 
@@ -72,6 +81,8 @@ class Report:
     findings: list[Finding] = field(default_factory=list)
     # Findings hidden by the user's ignore list (counted so nothing vanishes silently).
     suppressed: int = 0
+    # What runs without being asked. Information for the user, not a risk signal.
+    autoruns: list[AutoRun] = field(default_factory=list)
 
     def add(self, finding: Finding) -> None:
         self.findings.append(finding)

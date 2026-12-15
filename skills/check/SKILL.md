@@ -39,6 +39,9 @@ says what the result is.
 4. **Local folder: scan it** with the `scan` command.
 5. **Report** in the user's language:
    - the overall verdict (ALLOW, ASK or BLOCK) from each command;
+   - what runs or is allowed without asking, if the scan listed any: say when it
+     runs and what it starts. This is normal for many plugins, so inform, do not
+     alarm;
    - each finding in plain words: what the rule means and why it matters;
    - what the user should look at before deciding;
    - that a clean result is not a guarantee of safety.

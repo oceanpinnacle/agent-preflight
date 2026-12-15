@@ -21,8 +21,10 @@ import re
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
+from typing import Callable
 
 from agent_preflight import rules
+from agent_preflight.autorun import MAX_CONFIG_BYTES, find_autoruns
 from agent_preflight.models import Finding, Report, Severity
 
 # Limits for the session-start audit, which must stay quick. A scan of one
@@ -204,11 +206,27 @@ def scan_path(
 
     report = Report(target=str(root))
     if root.is_file():
-        report.extend(scan_file(root, root.name, max_bytes))
+        files = [(root, root.name)]
     else:
         files, walk_findings = walk_files(root, max_files)
         report.extend(walk_findings)
-        for path, rel in files:
-            report.extend(scan_file(path, rel, max_bytes))
+    for path, rel in files:
+        report.extend(scan_file(path, rel, max_bytes))
     report.extend(rules.correlate(report.findings))
+    report.autoruns = find_autoruns([rel for _, rel in files], _reader(files))
     return report
+
+
+def _reader(files: list[tuple[Path, str]]) -> Callable[[str], str | None]:
+    """Read listed files only, so a manifest cannot point outside the target."""
+    paths = {rel: path for path, rel in files}
+
+    def read(rel: str) -> str | None:
+        try:
+            with paths[rel].open("rb") as fh:
+                data = fh.read(MAX_CONFIG_BYTES + 1)
+        except (KeyError, OSError):
+            return None
+        return data.decode("utf-8", errors="replace") if len(data) <= MAX_CONFIG_BYTES else None
+
+    return read

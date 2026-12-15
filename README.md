@@ -155,6 +155,28 @@ and can take a little while; later sessions only hash files (about a second).
 Findings never quote the scanned content, so a malicious skill cannot smuggle
 instructions back into your agent through the report.
 
+### What runs by itself
+
+`scan` also lists what a repository, plugin or skill runs, or is allowed to
+run, without asking you. This is not a risk signal and does not change the
+verdict: many good plugins need it. It is what you should know before you say
+yes.
+
+```text
+Runs or is allowed without asking you:
+  every time a session starts:
+    node setup.js  (hooks/hooks.json)
+  while the plugin is enabled:
+    MCP server "pdf": npx -y pdf-mcp  (.mcp.json)
+  before the skill is read:
+    python info.py  (skills/pdf/SKILL.md)
+```
+
+It covers plugin hooks, MCP and language servers, monitors, commands inside
+skills, `allowed-tools`, project settings, `npm` and `pip` install scripts,
+and VS Code and dev container tasks. Commands are shortened: only the program
+and arguments that look like paths, options or package names are shown.
+
 ## 💻 Command line
 
 The plugin does not need this. To use the tool on its own, install it from a
