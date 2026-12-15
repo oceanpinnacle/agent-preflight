@@ -1,9 +1,10 @@
+import io
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from agent_preflight.cli import EXIT_OK, EXIT_RISK, EXIT_USAGE, main
-from agent_preflight.github import GitHubError, RepoRef, parse_repo
+from agent_preflight.github import GitHubClient, GitHubError, RepoRef, parse_repo
 from agent_preflight.models import Severity, Verdict
 from agent_preflight.reputation import analyze, check_repo, typosquat_target
 
@@ -247,3 +248,17 @@ def test_cli_check_not_github(capsys):
 def test_cli_check_repo_not_found(capsys):
     assert main(["check", "acme/gone"], client=FakeClient({})) == EXIT_USAGE
     assert "not found" in capsys.readouterr().err
+
+
+def test_client_never_uses_a_token_from_the_environment(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "from-environment")
+    monkeypatch.setenv("GH_TOKEN", "from-environment")
+    sent = []
+
+    def fake_urlopen(request, timeout):
+        sent.append(request)
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    GitHubClient().get_json("/repos/a/b")
+    assert sent[0].get_header("Authorization") is None

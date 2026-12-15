@@ -1,14 +1,13 @@
 """Minimal GitHub REST client (standard library only).
 
-Only talks to https://api.github.com. A token is read from GITHUB_TOKEN or
-GH_TOKEN if present (raises the rate limit from 60 to 5000 requests/hour)
-and is never logged or printed.
+Only talks to https://api.github.com, and anonymously: credentials in the
+user's environment are never read. Code that uses this class can pass a token
+explicitly to raise the rate limit from 60 to 5000 requests/hour.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import re
 import urllib.error
 import urllib.parse
@@ -84,7 +83,7 @@ class Client(Protocol):
 
 class GitHubClient:
     def __init__(self, token: str | None = None, timeout: float = TIMEOUT_SECONDS):
-        self._token = token if token is not None else (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
+        self._token = token
         self._timeout = timeout
 
     def get_json(self, path: str, params: dict[str, str] | None = None) -> Any:
@@ -103,7 +102,7 @@ class GitHubClient:
         except urllib.error.HTTPError as exc:
             if exc.code in (403, 429) and exc.headers.get("x-ratelimit-remaining") == "0":
                 raise GitHubError(
-                    "GitHub API rate limit reached; set GITHUB_TOKEN to raise it",
+                    "GitHub API rate limit reached; try again later",
                     exc.code,
                     rate_limited=True,
                     retry_at=_epoch(exc.headers.get("x-ratelimit-reset")),

@@ -5,6 +5,8 @@
   "author": {
     "name": "oceanpinnacle"
   },
+  "homepage": "https://github.com/oceanpinnacle/agent-preflight",
+  "repository": "https://github.com/oceanpinnacle/agent-preflight",
   "license": "Apache-2.0",
   "keywords": [
     "security",

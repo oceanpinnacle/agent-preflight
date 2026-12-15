@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `PRIVACY.md`, and README sections with examples, privacy, troubleshooting
+  and support.
+
+### Changed
+
+- GitHub lookups are always anonymous. `GITHUB_TOKEN` and `GH_TOKEN` are no
+  longer read from the environment.
+
+### Fixed
+
+- The hook now also asks before the ignore list is changed through the
+  plugin's own launcher (`scripts/cli.py`) when the command does not contain
+  the tool's name.
+
 ## [0.1.0] - 2026-12-14
 
 First release.

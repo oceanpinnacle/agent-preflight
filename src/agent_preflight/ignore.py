@@ -50,6 +50,8 @@ _SHARED_HOSTS = frozenset(
 )
 _IGNORE_SUBCOMMAND = re.compile(r"\bignore\s+(repo|url|skill|remove)\b", re.I)
 _TOOL_NAME = re.compile(r"agent[-_]preflight", re.I)
+# The plugin's launcher, which can be run by a relative path without the tool's name.
+_LAUNCHER_IGNORE = re.compile(r"\bcli\.py[\"']?\s+ignore\s+(repo|url|skill|remove)\b", re.I)
 
 
 def default_ignore_path() -> Path:
@@ -278,6 +280,8 @@ def touches_ignore_list(command: str) -> bool:
     An agent can be talked into silencing a finding by the very content it is
     reading, so these commands always need the user's confirmation.
     """
+    if _LAUNCHER_IGNORE.search(command):
+        return True
     if _TOOL_NAME.search(command) is None:
         custom = os.environ.get(HOME_ENV)
         return bool(custom) and custom in command and "ignore.json" in command

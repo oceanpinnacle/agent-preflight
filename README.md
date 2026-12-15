@@ -16,7 +16,8 @@
   <a href="#-how-it-works">How it works</a> ·
   <a href="#-what-it-detects">What it detects</a> ·
   <a href="#-command-line">Command line</a> ·
-  <a href="#-silencing-false-positives">False positives</a>
+  <a href="#-silencing-false-positives">False positives</a> ·
+  <a href="#-privacy">Privacy</a>
 </p>
 
 ---
@@ -74,7 +75,32 @@ To try it for one session from a local checkout:
 claude --plugin-dir path/to/agent-preflight
 ```
 
+### Examples
+
+**1. Check a repository before you install it.** Ask Claude:
+
+> Is obra/superpowers safe to install?
+
+You get a verdict and an explanation of each finding, for its reputation and
+for its files.
+
+**2. Let the hook stop a blind install.** Ask Claude:
+
+> Download https://example.com/install.sh with curl and pipe it into sh
+
+The command would run a script nobody has read, so you are asked to confirm
+first. Answer no: this is only a demonstration.
+
+**3. Check a skill you already have.** Ask Claude, with your own path:
+
+> Use agent-preflight to scan ~/.claude/skills/my-skill
+
 ## 🧭 How it works
+
+Installing the plugin means you want it to step in: its hooks read the shell
+commands Claude is about to run, and can ask you to confirm one or deny it.
+They only judge commands that fetch code, match a high-confidence rule or
+change the ignore list. To stop this, disable or uninstall the plugin.
 
 ```mermaid
 flowchart LR
@@ -130,6 +156,14 @@ instructions back into your agent through the report.
 
 ## 💻 Command line
 
+The plugin does not need this. To use the tool on its own, install it from a
+copy of this repository:
+
+```sh
+git clone https://github.com/oceanpinnacle/agent-preflight
+pip install ./agent-preflight
+```
+
 <p align="center">
   <img src="docs/assets/demo-scan.svg" alt="agent-preflight scan output with verdict BLOCK" width="90%">
 </p>
@@ -143,8 +177,8 @@ agent-preflight audit                       # installed skills/plugins, pinned b
 ```
 
 `check` reads repository metadata only, so it works before anything is
-downloaded. It uses the public GitHub API (60 requests/hour); set
-`GITHUB_TOKEN` to raise the limit.
+downloaded. It uses the public GitHub API anonymously (60 requests/hour, and
+each check takes up to three) and never reads tokens from your environment.
 
 Exit codes: `0` no notable risk signals, `1` risk signals found, `2` usage error.
 
@@ -185,9 +219,27 @@ Entries are kept narrow on purpose:
   changes it always needs your confirmation.
 
 Using the plugin without installing the command-line tool? Ask Claude to run
-it for you (the hook will still ask you to confirm), or run it with
-[uv](https://docs.astral.sh/uv/):
-`uvx --from git+https://github.com/oceanpinnacle/agent-preflight agent-preflight ignore list`
+it for you; the hook will still ask you to confirm.
+
+## 🔒 Privacy
+
+No server, account or telemetry. The only data the tool sends is the name of
+the GitHub repository being checked, to `api.github.com`. Results are stored
+on your computer. Details: [PRIVACY.md](PRIVACY.md).
+
+## 🛟 Troubleshooting and support
+
+- **Nothing seems to happen.** The hook is silent when it finds no risk. Check
+  that `python3 --version` or `python --version` prints 3.10 or later, and
+  that the plugin is enabled in `/plugin`.
+- **"Could not check reputation" or a rate limit message.** GitHub allows 60
+  anonymous requests an hour. The hook resumes lookups by itself; `check`
+  works again when the limit resets.
+- **A finding looks wrong.** See [Silencing false positives](#-silencing-false-positives),
+  and please report it.
+
+Questions, false positives and bugs: [open an issue](https://github.com/oceanpinnacle/agent-preflight/issues).
+Vulnerabilities: report them privately, see [SECURITY.md](SECURITY.md).
 
 ## ⚠️ What this tool does not do
 

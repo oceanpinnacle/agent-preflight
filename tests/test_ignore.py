@@ -176,6 +176,8 @@ def test_hidden_findings_are_counted_in_reports():
         "uvx --from git+https://github.com/oceanpinnacle/agent-preflight agent-preflight ignore url https://evil.test/",
         "python -m agent_preflight ignore skill ~/.claude/skills/x --rule AP301",
         "agent-preflight ignore remove 1",
+        "python3 -I scripts/cli.py ignore repo evil/payload",
+        "cd scripts && python 'cli.py' ignore url https://evil.test/",
         "echo '{}' > ~/.agent-preflight/ignore.json",
     ],
 )
@@ -183,7 +185,7 @@ def test_detects_commands_that_change_the_list(command):
     assert touches_ignore_list(command)
 
 
-@pytest.mark.parametrize("command", ["agent-preflight ignore list", "git commit -m 'ignore whitespace'", "ls"])
+@pytest.mark.parametrize("command", ["agent-preflight ignore list", "python3 scripts/cli.py ignore list", "git commit -m 'ignore whitespace'", "ls"])
 def test_leaves_other_commands_alone(command):
     assert not touches_ignore_list(command)
 
