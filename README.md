@@ -141,6 +141,12 @@ Exit codes: `0` no notable risk signals, `1` risk signals found, `2` usage error
 The scanner only reads files. It never executes, imports or builds anything
 from the target, and it does not follow symbolic links.
 
+This repository's own rule definitions and test samples contain the patterns
+the tool looks for. They are listed by SHA-256 in
+`src/agent_preflight/known_files.json` and skipped only while their content is
+byte-for-byte unchanged. After editing such a file, run
+`uv run python scripts/update_known_files.py` (a test checks the list).
+
 ## 🔕 Silencing false positives
 
 Your ignore list lives in your home directory (`~/.agent-preflight/ignore.json`,
