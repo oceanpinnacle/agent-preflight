@@ -58,6 +58,16 @@ Or in two steps:
 /plugin install agent-preflight@agent-preflight
 ```
 
+Ask before installing anything, in plain words ("is this repo safe to
+install?"), or run the bundled skill directly:
+
+```text
+/agent-preflight:check owner/name
+```
+
+It checks the repository's reputation, clones it into a temporary folder
+without running anything, scans it, and explains each finding.
+
 To try it for one session from a local checkout:
 
 ```sh
@@ -174,7 +184,8 @@ Entries are kept narrow on purpose:
 - **The hook asks you before the agent can change the list.** A command that
   changes it always needs your confirmation.
 
-Using the plugin without installing the command-line tool? Run it with
+Using the plugin without installing the command-line tool? Ask Claude to run
+it for you (the hook will still ask you to confirm), or run it with
 [uv](https://docs.astral.sh/uv/):
 `uvx --from git+https://github.com/oceanpinnacle/agent-preflight agent-preflight ignore list`
 

@@ -13,3 +13,14 @@ def test_version(capsys):
 
 def test_no_command_prints_help():
     assert main([]) == EXIT_USAGE
+
+
+def test_plugin_cli_launcher_runs_from_the_plugin_directory():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    launcher = Path(__file__).resolve().parents[1] / "scripts" / "cli.py"
+    result = subprocess.run([sys.executable, "-I", str(launcher), "--version"], capture_output=True, text=True)
+    assert result.returncode == 0
+    assert result.stdout.startswith("agent-preflight ")
