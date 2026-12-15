@@ -6,8 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The post-clone scan now says when it could not finish. It scans the riskiest
+  files first, stops itself after 45 seconds, reports what it found so far,
+  and asks Claude to run the full scan, which has no time limit. Before this,
+  Claude Code killed the hook after 60 seconds and nothing was reported.
+
 ### Changed
 
+- `scan` reads every file. The limits of 5,000 files and 2 MB per file now
+  apply only to the session-start audit; a single text file is read up to
+  64 MB.
+- A scan that skipped something because of a limit (`AP903`, `AP905`) is no
+  longer a pass: the verdict is at least ASK.
+- Scans are faster: a rule is skipped when the words it needs are not in the
+  file. The findings are the same.
 - Fewer false positives, based on a scan of 3,866 public skills:
   - `AP301` no longer flags downloads that are only read as data, such as
     `curl ... | python3 -m json.tool`. Inline code that could run the

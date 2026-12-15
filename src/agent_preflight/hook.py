@@ -10,7 +10,9 @@ PreToolUse (Bash, PowerShell):
 
 PostToolUse (Bash, PowerShell):
     After a ``git clone`` finished, statically scan the cloned directory and
-    warn Claude and the user before any of that code is used.
+    warn Claude and the user before any of that code is used. The scan stops
+    itself before Claude Code would kill the hook; if it did not finish, both are
+    told so and Claude is asked to run the full scan, which has no time limit.
 
 SessionStart:
     Audit installed skills and plugins against their pinned hashes. New or
@@ -30,8 +32,11 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
+import time
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from agent_preflight.cache import RATE_LIMIT_BACKOFF_SECONDS, UNREACHABLE_BACKOFF_SECONDS, ReputationCache
@@ -42,11 +47,13 @@ from agent_preflight.models import Finding, Report, Severity, Verdict
 from agent_preflight.reputation import check_repo, typosquat_target
 from agent_preflight.rules import scan_text
 from agent_preflight.pinning import CHANGED, NEW, PinStore, UnitResult, audit, default_roots, default_store_path
-from agent_preflight.scanner import scan_path
+from agent_preflight.timed import timed_scan
 
 MAX_STDIN_BYTES = 1024 * 1024
 MAX_FINDINGS_IN_MESSAGE = 8
 HOOK_HTTP_TIMEOUT = 5
+# hooks.json gives PostToolUse 60 seconds; stop early enough to still report.
+CLONE_SCAN_SECONDS = 45
 OFFLINE_ENV = "AGENT_PREFLIGHT_OFFLINE"
 
 # Static rules that are precise enough to judge a command line on its own.
@@ -199,36 +206,66 @@ def post_tool_use(event: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(command, str):
         return None
 
-    reports = []
+    deadline = time.monotonic() + CLONE_SCAN_SECONDS  # shared by every clone in the command
+    parts = []
+    unfinished = []
     for target in find_install_targets(command, event.get("cwd"), shell):
         if target.kind != "git-clone" or not target.destination or not os.path.isdir(target.destination):
             continue
-        report = scan_path(target.destination)
-        if report.verdict is not Verdict.ALLOW:
-            reports.append((target, report))
-    if not reports:
+        scan = timed_scan(target.destination, deadline - time.monotonic())
+        if scan.complete and scan.report.verdict is Verdict.ALLOW:
+            continue
+        verdict = f"verdict {str(scan.report.verdict).upper()}"
+        if not scan.complete:
+            files = f"{scan.scanned:,} of {scan.total:,}" if scan.total is not None else "none"
+            verdict = f"SCAN NOT FINISHED, files scanned so far: {files}; {verdict} so far"
+            unfinished.append(_full_scan_command(target.destination, shell))
+        parts.append(
+            f"{target.repo.full_name} (cloned to {target.destination}): {verdict}\n{_format_findings(scan.report)}"
+        )
+    if not parts:
         return None
 
-    parts = []
-    for target, report in reports:
-        parts.append(
-            f"{target.repo.full_name} (cloned to {target.destination}): verdict {str(report.verdict).upper()}\n"
-            f"{_format_findings(report)}"
-        )
     body = "\n\n".join(parts)
+    commands = "\n".join(unfinished)
     # The clone already happened, so this cannot stop it; it tells Claude
     # (additionalContext) and the user (systemMessage) before the code is used.
+    context = (
+        "agent-preflight scanned the repository that was just cloned and found risk signals:\n"
+        f"{body}\n"
+        "Do not run, install or import code from it until the user has reviewed these findings."
+    )
+    message = f"agent-preflight: risk signals in cloned repository\n{body}"
+    if unfinished:
+        context = (
+            "agent-preflight could not finish scanning what was just cloned in the time a hook has:\n"
+            f"{body}\n"
+            "Finish the scan now with the command below, on its own. It only reads files and can take several "
+            "minutes: run it in the background or with the longest timeout. Then tell the user the final verdict.\n"
+            f"{commands}\n"
+            "Until it has finished and the user has reviewed the result, do not run, install or import code from "
+            "the clone. If it does not finish either, tell the user the clone could not be checked."
+        )
+        message = (
+            f"agent-preflight: cloned repository not fully scanned yet\n{body}\n"
+            f"Do not use it until the full scan has finished. Claude was asked to run it; to run it yourself:\n{commands}"
+        )
     return {
-        "hookSpecificOutput": {
-            "hookEventName": "PostToolUse",
-            "additionalContext": (
-                "agent-preflight scanned the repository that was just cloned and found risk signals:\n"
-                f"{body}\n"
-                "Do not run, install or import code from it until the user has reviewed these findings."
-            ),
-        },
-        "systemMessage": f"agent-preflight: risk signals in cloned repository\n{body}",
+        "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": context},
+        "systemMessage": message,
     }
+
+
+def _full_scan_command(path: str, shell: str) -> str:
+    """The command line that scans ``path`` without a time limit."""
+    launcher = Path(__file__).resolve().parents[2] / "scripts" / "cli.py"
+    if launcher.is_file():  # running from the plugin directory
+        words = [sys.executable, "-I", str(launcher), "scan", path]
+    else:
+        words = [sys.executable, "-I", "-m", "agent_preflight", "scan", path]
+    if shell == POWERSHELL:
+        return "& " + " ".join("'" + word.replace("'", "''") + "'" for word in words)
+    return " ".join(shlex.quote(word) for word in words)
 
 
 def _describe_unit(result: UnitResult) -> str:

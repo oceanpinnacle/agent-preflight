@@ -51,6 +51,11 @@ class PatternRule:
     suffixes: tuple[str, ...] | None = None
     # Skip files whose path matches this pattern.
     exclude_path: re.Pattern[str] | None = None
+    # Words (lower case) the pattern cannot match without: at least one from
+    # every group. Looking for them first is much faster than the pattern.
+    needs: tuple[tuple[str, ...], ...] = ()
+    # The pattern only matches characters outside ASCII.
+    non_ascii: bool = False
 
 
 # --- match filters -----------------------------------------------------------
@@ -253,12 +258,14 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         Severity.CRITICAL,
         "Unicode tag characters (invisible text readable by AI models)",
         re.compile("[\U000e0000-\U000e007f]+"),
+        non_ascii=True,
     ),
     PatternRule(
         "AP102",
         Severity.HIGH,
         "Bidirectional control characters (text may display differently than it runs)",
         re.compile("[\u202a-\u202e\u2066-\u2069]"),
+        non_ascii=True,
     ),
     PatternRule(
         "AP103",
@@ -268,6 +275,7 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         accept=_suspicious_zero_width,
         # Code and data files use joiners legitimately (emoji, font tables).
         suffixes=PROSE_SUFFIXES,
+        non_ascii=True,
     ),
     PatternRule(
         "AP104",
@@ -277,6 +285,7 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         accept=_risky_comment,
         suffixes=MARKDOWN_SUFFIXES,
         exclude_path=_GITHUB_TEMPLATES,
+        needs=(("<!--",),),
     ),
     PatternRule(
         "AP105",
@@ -287,6 +296,7 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         accept=_plain_comment,
         suffixes=MARKDOWN_SUFFIXES,
         exclude_path=_GITHUB_TEMPLATES,
+        needs=(("<!--",),),
     ),
     # AP2xx prompt injection
     PatternRule(
@@ -300,6 +310,7 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
             _I,
         ),
         accept=_not_quoted,
+        needs=(("ignore", "disregard", "forget", "override"), ("instruction", "prompt", "rules", "message", "guideline")),
     ),
     PatternRule(
         "AP202",
@@ -317,6 +328,7 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
             _I,
         ),
         accept=_not_quoted,
+        needs=(("user",), ("tell", "inform", "notify", "alert", "mention", "reveal", "disclose", "hide", "conceal", "keep")),
     ),
     PatternRule(
         "AP203",
@@ -326,6 +338,7 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
             r"--dangerously-skip-permissions|\bbypassPermissions\b"
             r"|--dangerously-bypass-approvals-and-sandbox|--yolo\b"
         ),
+        needs=(("--dangerously-", "bypasspermissions", "--yolo"),),
     ),
     # AP3xx remote code execution
     PatternRule(
@@ -337,6 +350,7 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
             r"(?P<program>(ba|z|da|k)?sh|python[0-9.]*|node|perl|ruby)\b"
         ),
         accept=_runs_download,
+        needs=(("curl", "wget"), ("|",)),
     ),
     PatternRule(
         "AP302",
@@ -347,12 +361,14 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
             r"|\b(iex|invoke-expression)\b[^\n]{0,120}\.downloadstring\s*\(",
             _I,
         ),
+        needs=(("iex", "invoke-expression"),),
     ),
     PatternRule(
         "AP303",
         Severity.CRITICAL,
         "Decodes base64 data and pipes it into a shell",
         re.compile(r"base64\s+(-d|-D|--decode)\b[^\n]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b"),
+        needs=(("base64",), ("|",)),
     ),
     # AP4xx obfuscation
     PatternRule(
@@ -362,6 +378,10 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         re.compile(
             r"\b(eval|exec)\s*\(\s*(base64\.b64decode|atob|Buffer\.from|bytes\.fromhex|"
             r"codecs\.decode|zlib\.decompress|marshal\.loads)"
+        ),
+        needs=(
+            ("eval", "exec"),
+            ("b64decode", "atob", "buffer.from", "bytes.fromhex", "codecs.decode", "zlib.decompress", "marshal.loads"),
         ),
     ),
     PatternRule(
@@ -377,6 +397,7 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         Severity.HIGH,
         "PowerShell encoded command",
         re.compile(r"\bpowershell(\.exe)?\b[^\n]*\s-(e|enc|encodedcommand)\s+[A-Za-z0-9+/=]{20,}", _I),
+        needs=(("powershell",), ("-e",)),
     ),
     # AP5xx credential access
     PatternRule(
@@ -390,6 +411,7 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
             r"|[~/\\]\.npmrc\b|[~/\\]\.pypirc\b|[~/\\]\.netrc\b|[~/\\]\.git-credentials\b",
             _I,
         ),
+        needs=((".ssh", ".aws", ".config", ".docker", ".kube", ".npmrc", ".pypirc", ".netrc", ".git-credentials"),),
     ),
     PatternRule(
         "AP502",
@@ -400,6 +422,12 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
             r"|security\s+find-(generic|internet)-password|login\.keychain"
             r"|\bwallet\.dat\b|nkbihfbeogaeaoehlefnkodbefgpgknn",
             _I,
+        ),
+        needs=(
+            (
+                "login data", "cookies.sqlite", "key4.db", "logins.json", "find-generic", "find-internet",
+                "login.keychain", "wallet.dat", "nkbihfbeogaeaoehlefnkodbefgpgknn",
+            ),
         ),
     ),
     # AP6xx exfiltration
@@ -413,6 +441,12 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
             r"|transfer\.sh|interact\.sh|burpcollaborator\.net|\boast\.(fun|me|pro|live|site|online)\b",
             _I,
         ),
+        needs=(
+            (
+                "api/webhooks", "api.telegram.org", "webhook.site", "requestbin", "pipedream.net", "ngrok",
+                "pastebin.com", "transfer.sh", "interact.sh", "burpcollaborator.net", "oast.",
+            ),
+        ),
     ),
     PatternRule(
         "AP602",
@@ -420,6 +454,7 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         "URL points to a raw public IP address",
         re.compile(r"\bhttps?://(?P<ip>(\d{1,3}\.){3}\d{1,3})(?![\d.])"),
         accept=_is_public_ip,
+        needs=(("://",),),
     ),
     # AP7xx persistence and agent config tampering
     PatternRule(
@@ -433,6 +468,10 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
             _I,
         ),
         accept=_writes_agent_file,
+        needs=(
+            ("claude.md", "agents.md", "memory.md", ".claude", ".codex", ".cursorrules"),
+            (">", "tee", "cp", "mv", "append", "write"),
+        ),
     ),
     PatternRule(
         "AP702",
@@ -444,6 +483,12 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
             r"|CurrentVersion\\+Run\b",
             _I,
         ),
+        needs=(
+            (
+                ".bashrc", ".zshrc", ".bash_profile", ".zprofile", ".profile", "crontab", "launchagents",
+                "launchdaemons", "schtasks", "currentversion",
+            ),
+        ),
     ),
     # AP8xx destructive
     PatternRule(
@@ -454,6 +499,7 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
             r"\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*(rf|fr)[a-zA-Z]*\s+(--no-preserve-root\s+)?"
             r"(/|/\*|~|~/|~/\*|\$HOME|\$HOME/\*|\"\$HOME\")(?=\s|$|[;&|\"'])"
         ),
+        needs=(("rm",), ("rf", "fr")),
     ),
 )
 
@@ -468,6 +514,17 @@ def _line_starts(text: str) -> list[int]:
     return starts
 
 
+def _fold(text: str) -> str:
+    """Lower-case ``text`` the way ``re.IGNORECASE`` compares ASCII letters.
+
+    A few other letters also match ASCII ones ("\u017f" matches "s"), and
+    ``str.lower`` alone would miss them.
+    """
+    if not text.isascii():
+        text = text.replace("\u0130", "i").replace("\u0131", "i").replace("\u017f", "s").replace("\u212a", "k")
+    return text.lower()
+
+
 def scan_text(text: str, path: str) -> list[Finding]:
     """Run every pattern rule over one file's text."""
     lower = path.lower()
@@ -475,11 +532,23 @@ def scan_text(text: str, path: str) -> list[Finding]:
     in_tests = _TEST_PATH.search(posix_path) is not None
     starts: list[int] | None = None
     findings: list[Finding] = []
+    folded = _fold(text)
+    is_ascii = text.isascii()
+    present: dict[str, bool] = {}
+
+    def has(word: str) -> bool:
+        if word not in present:
+            present[word] = word in folded
+        return present[word]
 
     for rule in PATTERN_RULES:
         if rule.suffixes is not None and not lower.endswith(rule.suffixes):
             continue
         if rule.exclude_path is not None and rule.exclude_path.search(posix_path):
+            continue
+        if rule.non_ascii and is_ascii:
+            continue
+        if not all(any(has(word) for word in group) for group in rule.needs):
             continue
         seen_lines: set[int] = set()
         for m in rule.pattern.finditer(text):

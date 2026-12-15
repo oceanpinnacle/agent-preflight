@@ -17,13 +17,22 @@ import functools
 import hashlib
 import json
 import os
+import re
+from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from agent_preflight import rules
 from agent_preflight.models import Finding, Report, Severity
 
+# Limits for the session-start audit, which must stay quick. A scan of one
+# target reads every file, up to a size no instruction or script ever has.
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_FILES = 5000
+FULL_FILE_BYTES = 64 * 1024 * 1024
+# Long files are scanned in overlapping pieces (in characters).
+CHUNK = 1024 * 1024
+OVERLAP = 8192
 SKIP_DIRS = frozenset({".git"})
 
 # Magic numbers of native executables: Windows PE, ELF, Mach-O (32/64, fat).
@@ -67,37 +76,59 @@ def known_file_hashes() -> frozenset[str]:
     return frozenset(h for h in hashes if isinstance(h, str) and len(h) == 64)
 
 
-def scan_file(path: Path, rel: str) -> list[Finding]:
+def _size(count: int) -> str:
+    return f"{count // (1024 * 1024)} MB"
+
+
+def scan_file(path: Path, rel: str, max_bytes: int = MAX_FILE_BYTES) -> list[Finding]:
     """Apply the static rules to one file. ``rel`` is the name used in findings."""
     try:
         with path.open("rb") as fh:
-            data = fh.read(MAX_FILE_BYTES + 1)
+            data = fh.read(8192)
+            if b"\x00" in data:  # binary: only native executables are reported
+                if data.startswith(_EXECUTABLE_MAGIC):
+                    message = "Bundled native executable (cannot be reviewed as text)"
+                    return [Finding("AP901", Severity.MEDIUM, message, rel)]
+                return []
+            data += fh.read(max_bytes + 1 - len(data))
     except OSError:
         return [Finding("AP904", Severity.INFO, "File could not be read", rel)]
 
     findings: list[Finding] = []
-    if b"\x00" in data[:8192]:  # binary: only native executables are reported
-        if data.startswith(_EXECUTABLE_MAGIC):
-            findings.append(
-                Finding("AP901", Severity.MEDIUM, "Bundled native executable (cannot be reviewed as text)", rel)
-            )
-        return findings
-
-    if len(data) <= MAX_FILE_BYTES and hashlib.sha256(data).hexdigest() in known_file_hashes():
+    if len(data) > max_bytes:
+        data = data[:max_bytes]
+        message = f"Large file: only the first {_size(max_bytes)} were scanned"
+        findings.append(Finding("AP903", Severity.MEDIUM, message, rel))
+    elif hashlib.sha256(data).hexdigest() in known_file_hashes():
         return [Finding("AP906", Severity.INFO, "Unchanged agent-preflight file with sample patterns; not scanned", rel)]
 
-    if len(data) > MAX_FILE_BYTES:
-        data = data[:MAX_FILE_BYTES]
-        findings.append(
-            Finding("AP903", Severity.INFO, "File larger than scan limit; only the start was scanned", rel)
-        )
-
-    text = data.decode("utf-8", errors="replace")
-    findings.extend(rules.scan_text(text, rel))
+    findings.extend(_scan_long_text(data.decode("utf-8", errors="replace"), rel))
     return findings
 
 
-def walk_files(root: Path) -> tuple[list[tuple[Path, str]], list[Finding]]:
+def _scan_long_text(text: str, rel: str) -> list[Finding]:
+    """``rules.scan_text`` in pieces, so a very long file needs little memory."""
+    if len(text) <= CHUNK:
+        return rules.scan_text(text, rel)
+    findings: dict[tuple[str, int | None], Finding] = {}
+    per_rule: Counter[str] = Counter()
+    start = lines_before = 0
+    while True:
+        for f in rules.scan_text(text[start : start + CHUNK], rel):
+            f = replace(f, line=None if f.line is None else f.line + lines_before)
+            if (f.rule_id, f.line) not in findings and per_rule[f.rule_id] < rules.MAX_PER_RULE_PER_FILE:
+                findings[f.rule_id, f.line] = f
+                per_rule[f.rule_id] += 1
+        if start + CHUNK >= len(text):
+            return list(findings.values())
+        following = start + CHUNK - OVERLAP
+        line_start = text.find("\n", following, following + OVERLAP // 2) + 1
+        following = line_start or following  # begin at a line start when there is one
+        lines_before += text.count("\n", start, following)
+        start = following
+
+
+def walk_files(root: Path, max_files: int | None = MAX_FILES) -> tuple[list[tuple[Path, str]], list[Finding]]:
     """List the regular files under ``root`` without following links.
 
     Returns ``(files, findings)`` where files are ``(path, relative posix name)``
@@ -133,28 +164,51 @@ def walk_files(root: Path) -> tuple[list[tuple[Path, str]], list[Finding]]:
                         Finding("AP902", Severity.HIGH, "Symbolic link points outside the scanned directory", rel)
                     )
                 continue
-            if len(files) >= MAX_FILES:
-                findings.append(
-                    Finding("AP905", Severity.INFO, f"Stopped after {MAX_FILES} files; the rest was not scanned")
-                )
+            if max_files is not None and len(files) >= max_files:
+                message = f"Stopped after {max_files} files; the rest was not scanned"
+                findings.append(Finding("AP905", Severity.MEDIUM, message))
                 return files, findings
             files.append((path, rel))
     return files, findings
 
 
-def scan_path(target: str | os.PathLike[str]) -> Report:
-    """Scan a directory (or a single file) and return a report."""
+# What to look at first when time may run out: files an agent loads or runs by
+# itself, then installers and scripts, then other text.
+_LOADED_BY_AGENTS = re.compile(
+    r"(^|/)(SKILL|CLAUDE|AGENTS|GEMINI|MEMORY)\.md$|(^|/)\.(claude|codex|cursor|claude-plugin|codex-plugin)/"
+    r"|(^|/)(hooks?|commands|agents)/|(^|/)(hooks|plugin|settings(\.local)?|\.?mcp)\.json$|(^|/)\.cursorrules$",
+    re.I,
+)
+_INSTALLERS = re.compile(
+    r"(^|/)(setup\.(py|cfg)|package\.json|pyproject\.toml|Makefile|Dockerfile|conftest\.py|build\.rs|\.envrc)$"
+    r"|(^|/)[^/]*install[^/]*$|\.(sh|bash|zsh|ps1|psm1|bat|cmd|command)$",
+    re.I,
+)
+_TEXT = re.compile(r"\.(md|mdx|txt|rst|py|js|mjs|cjs|ts|tsx|jsx|rb|pl|php|go|rs|java|lua|toml|ya?ml)$", re.I)
+
+
+def priority(rel: str) -> tuple[int, int, str]:
+    """Sort key that puts the riskiest files first."""
+    ranks = (_LOADED_BY_AGENTS, _INSTALLERS, _TEXT)
+    rank = next((i for i, pattern in enumerate(ranks) if pattern.search(rel)), len(ranks))
+    return rank, rel.count("/"), rel
+
+
+def scan_path(
+    target: str | os.PathLike[str], *, max_files: int | None = None, max_bytes: int = FULL_FILE_BYTES
+) -> Report:
+    """Scan a directory (or a single file) to the end and return a report."""
     root = Path(target)
     if not root.exists():
         raise FileNotFoundError(str(root))
 
     report = Report(target=str(root))
     if root.is_file():
-        report.extend(scan_file(root, root.name))
+        report.extend(scan_file(root, root.name, max_bytes))
     else:
-        files, walk_findings = walk_files(root)
+        files, walk_findings = walk_files(root, max_files)
         report.extend(walk_findings)
         for path, rel in files:
-            report.extend(scan_file(path, rel))
+            report.extend(scan_file(path, rel, max_bytes))
     report.extend(rules.correlate(report.findings))
     return report

@@ -13,7 +13,7 @@ from agent_preflight.ignore import IgnoreError, IgnoreList, unit_key
 from agent_preflight.models import Report, Verdict
 from agent_preflight.render import render_json, render_text
 from agent_preflight.reputation import check_repo
-from agent_preflight.scanner import scan_path
+from agent_preflight.scanner import MAX_FILE_BYTES, MAX_FILES, scan_path
 
 # Exit codes are part of the public interface (scripts and CI rely on them).
 EXIT_OK = 0
@@ -210,7 +210,10 @@ def _ignore_skill(ignore: IgnoreList, args: argparse.Namespace) -> bool:
     path = _resolve_unit(args.path)
     rules = {check_rule(r) for r in args.rule}
     hashes = _unit_hashes(path)
-    report = scan_path(path)
+    if rules <= {"AP903", "AP905"}:  # limits of the session-start audit; a full scan has neither
+        report = scan_path(path, max_files=MAX_FILES, max_bytes=MAX_FILE_BYTES)
+    else:
+        report = scan_path(path)
     matches = {
         (f.rule_id, f.file): f
         for f in report.findings

@@ -117,7 +117,7 @@ flowchart LR
 | When | What happens |
 |---|---|
 | **Before a shell command** (`PreToolUse`, Bash and PowerShell) | Finds code the command is about to fetch from GitHub (`git clone`, `gh repo clone`, `npx skills add`, `claude plugin marketplace add`, `pip`/`npm`/`uvx` installs from GitHub), checks each repository's reputation, and applies high-confidence rules to the command itself. Risk signals: you are asked to confirm. Strong signals: the command is denied and Claude is told why. |
-| **After a `git clone`** (`PostToolUse`) | Statically scans the cloned directory and warns Claude and you before any of that code is used. |
+| **After a `git clone`** (`PostToolUse`) | Statically scans the cloned directory, riskiest files first, and warns Claude and you before any of that code is used. If 45 seconds are not enough, it says so, shows what it found so far and asks Claude to run the full scan, which has no time limit. |
 | **Session start** (`SessionStart`) | Audits installed skills and plugins (`~/.claude/skills`, `~/.claude/plugins`, `~/.codex/...`, the project's `.claude/skills`). New ones are scanned in full, updated ones only in the changed files. |
 
 | Verdict | Meaning |
@@ -148,6 +148,7 @@ and can take a little while; later sessions only hash files (about a second).
 | Exfiltration | Webhook and tunneling endpoints, raw IP URLs | `AP601`–`AP602` |
 | Persistence | Writes to agent instruction files, shell startup files, cron, launch agents, Run keys | `AP701`–`AP702` |
 | Destructive | Recursive delete of the root or home directory | `AP801` |
+| Not reviewable | Bundled executables, links leading out of the folder, files that could not be fully scanned | `AP901`–`AP907` |
 | Combined | Credential access **and** an exfiltration endpoint in the same unit | `AP990` |
 | Reputation | Repo and owner age, star inflation, look-alike names, malware reports | `RP101`–`RP109` |
 
@@ -235,6 +236,9 @@ on your computer. Details: [PRIVACY.md](PRIVACY.md).
 - **"Could not check reputation" or a rate limit message.** GitHub allows 60
   anonymous requests an hour. The hook resumes lookups by itself; `check`
   works again when the limit resets.
+- **"Scan not finished" after a clone.** The repository is too large to scan
+  while Claude waits. Let Claude run the full scan it was given, or run the
+  command from the message yourself, before using the clone.
 - **A finding looks wrong.** See [Silencing false positives](#-silencing-false-positives),
   and please report it.
 
