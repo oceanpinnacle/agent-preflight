@@ -1,5 +1,7 @@
 # agent-preflight
 
+[![CI](https://github.com/oceanpinnacle/agent-preflight/actions/workflows/ci.yml/badge.svg)](https://github.com/oceanpinnacle/agent-preflight/actions/workflows/ci.yml)
+
 > Pre-install safety checks for AI agent skills and GitHub repositories.
 
 AI coding agents such as Claude Code and Codex can pull skills, plugins and
