@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from agent_preflight.commands import find_install_targets, split_commands
+from agent_preflight.commands import POWERSHELL, find_install_targets, split_commands
 from agent_preflight.github import RepoRef
 
 CWD = os.path.normpath("/work")
@@ -111,3 +111,29 @@ def test_unbalanced_quotes_do_not_crash():
 def test_repo_ref_type():
     (t,) = find_install_targets("gh repo clone acme/tool")
     assert t.repo == RepoRef("acme", "tool")
+
+
+# --- PowerShell ---------------------------------------------------------------
+
+
+def test_powershell_keeps_backslashes_in_paths():
+    command = r'git clone https://github.com/a/b C:\work\b'
+    assert split_commands(command, POWERSHELL)[0][-1] == r"C:\work\b"
+    assert split_commands(r'cd "C:\my work"', POWERSHELL)[0][-1] == r"C:\my work"
+    # In a POSIX shell an unquoted backslash is an escape character.
+    assert split_commands(command)[0][-1] == "C:workb"
+
+
+def test_powershell_call_operator_and_windows_program_path():
+    command = r'& "C:\Program Files\Git\cmd\git.exe" clone https://github.com/a/b'
+    found = find_install_targets(command, CWD, POWERSHELL)
+    assert [(t.repo.full_name, t.kind) for t in found] == [("a/b", "git-clone")]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["Set-Location -Path sub", "Set-Location sub", "sl sub", "cd sub", "Push-Location -LiteralPath sub", "pushd sub"],
+)
+def test_powershell_directory_changes_are_followed(prefix):
+    found = find_install_targets(f"{prefix}; git clone https://github.com/a/b", CWD, POWERSHELL)
+    assert found[0].destination == os.path.join(CWD, "sub", "b")

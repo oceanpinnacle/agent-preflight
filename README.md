@@ -80,7 +80,7 @@ flowchart LR
 
 | When | What happens |
 |---|---|
-| **Before a Bash command** (`PreToolUse`) | Finds code the command is about to fetch from GitHub (`git clone`, `gh repo clone`, `npx skills add`, `claude plugin marketplace add`, `pip`/`npm`/`uvx` installs from GitHub), checks each repository's reputation, and applies high-confidence rules to the command itself. Risk signals: you are asked to confirm. Strong signals: the command is denied and Claude is told why. |
+| **Before a shell command** (`PreToolUse`, Bash and PowerShell) | Finds code the command is about to fetch from GitHub (`git clone`, `gh repo clone`, `npx skills add`, `claude plugin marketplace add`, `pip`/`npm`/`uvx` installs from GitHub), checks each repository's reputation, and applies high-confidence rules to the command itself. Risk signals: you are asked to confirm. Strong signals: the command is denied and Claude is told why. |
 | **After a `git clone`** (`PostToolUse`) | Statically scans the cloned directory and warns Claude and you before any of that code is used. |
 | **Session start** (`SessionStart`) | Audits installed skills and plugins (`~/.claude/skills`, `~/.claude/plugins`, `~/.codex/...`, the project's `.claude/skills`). New ones are scanned in full, updated ones only in the changed files. |
 

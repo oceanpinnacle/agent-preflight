@@ -5,6 +5,10 @@ code: ``git clone``, ``gh repo clone``, ``npx skills add``,
 ``claude plugin marketplace add`` and package installs from GitHub. It does
 not try to be a full shell parser; anything it cannot read is left to the
 static command rules and the agent's normal permission flow.
+
+Both POSIX shells (the Bash tool) and PowerShell (the PowerShell tool on
+Windows) are understood. The difference that matters here is the backslash:
+an escape character in POSIX shells, a path separator in PowerShell.
 """
 
 from __future__ import annotations
@@ -21,6 +25,12 @@ from agent_preflight.github import RepoRef, parse_repo
 _SEPARATORS = re.compile(r"&&|\|\||[;\n|&]")
 _ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PREFIX_COMMANDS = frozenset({"sudo", "env", "command", "nohup", "time", "exec"})
+# Commands that change the working directory (POSIX and PowerShell names).
+_CD_COMMANDS = frozenset({"cd", "chdir", "pushd", "sl", "set-location", "push-location"})
+_CD_PATH_OPTS = frozenset({"-path", "-literalpath"})
+
+BASH = "bash"
+POWERSHELL = "powershell"
 
 # git clone options that consume the following argument.
 _GIT_CLONE_VALUE_OPTS = frozenset(
@@ -46,7 +56,17 @@ class InstallTarget:
     destination: str | None = None
 
 
-def split_commands(command: str) -> list[list[str]]:
+def _split_words(fragment: str, shell: str) -> list[str]:
+    if shell == POWERSHELL:
+        lexer = shlex.shlex(fragment, posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        lexer.escape = ""  # C:\work\repo must keep its backslashes
+        return list(lexer)
+    return shlex.split(fragment, posix=True)
+
+
+def split_commands(command: str, shell: str = BASH) -> list[list[str]]:
     """Split a command line into argv lists of simple commands."""
     result: list[list[str]] = []
     for fragment in _SEPARATORS.split(command):
@@ -54,7 +74,7 @@ def split_commands(command: str) -> list[list[str]]:
         if not fragment:
             continue
         try:
-            argv = shlex.split(fragment, posix=True)
+            argv = _split_words(fragment, shell)
         except ValueError:  # unbalanced quotes: fall back to a plain split
             argv = fragment.replace('"', " ").replace("'", " ").split()
         argv = _strip_prefixes(argv)
@@ -71,7 +91,8 @@ def _strip_prefixes(argv: list[str]) -> list[str]:
 
 
 def _program(argv: list[str]) -> str:
-    name = os.path.basename(argv[0]).lower()
+    # Split on both separators: a Windows path must work on any host OS.
+    name = re.split(r"[\\/]", argv[0])[-1].lower()
     for suffix in (".exe", ".cmd", ".bat"):
         if name.endswith(suffix):
             name = name[: -len(suffix)]
@@ -177,15 +198,27 @@ def _package_install(program: str, argv: list[str]) -> list[InstallTarget]:
     return targets
 
 
-def find_install_targets(command: str, cwd: str | None = None) -> list[InstallTarget]:
+def _cd_target(argv: list[str]) -> str | None:
+    args = argv[1:]
+    for i, arg in enumerate(args):
+        if arg.lower() in _CD_PATH_OPTS:
+            return args[i + 1] if i + 1 < len(args) else None
+        if not arg.startswith("-"):
+            return arg
+    return None
+
+
+def find_install_targets(command: str, cwd: str | None = None, shell: str = BASH) -> list[InstallTarget]:
     """Return every GitHub repository the command line is about to fetch."""
     targets: list[InstallTarget] = []
     current_dir = cwd
-    for argv in split_commands(command):
+    for argv in split_commands(command, shell):
         program = _program(argv)
 
-        if program == "cd" and len(argv) > 1 and current_dir is not None:
-            current_dir = os.path.normpath(os.path.join(current_dir, os.path.expanduser(argv[1])))
+        if program in _CD_COMMANDS:
+            target = _cd_target(argv)
+            if target and current_dir is not None:
+                current_dir = os.path.normpath(os.path.join(current_dir, os.path.expanduser(target)))
             continue
 
         found: list[InstallTarget] = []

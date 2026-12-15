@@ -1,6 +1,6 @@
 """Claude Code hook entry point.
 
-PreToolUse (Bash):
+PreToolUse (Bash, PowerShell):
     Before a command runs, look for code it is about to fetch from GitHub and
     check the repository's reputation; also apply the high-confidence static
     rules to the command line itself. Risky commands get an "ask" (the user
@@ -8,7 +8,7 @@ PreToolUse (Bash):
     produce no output, so Claude Code's normal permission flow is unchanged:
     this hook never auto-approves anything.
 
-PostToolUse (Bash):
+PostToolUse (Bash, PowerShell):
     After a ``git clone`` finished, statically scan the cloned directory and
     warn Claude and the user before any of that code is used.
 
@@ -34,7 +34,7 @@ import sys
 from dataclasses import replace
 from typing import Any
 
-from agent_preflight.commands import find_install_targets
+from agent_preflight.commands import BASH, POWERSHELL, find_install_targets
 from agent_preflight.github import Client, GitHubClient, GitHubError
 from agent_preflight.ignore import IgnoreList, touches_ignore_list, unit_key
 from agent_preflight.models import Finding, Report, Severity, Verdict
@@ -51,6 +51,9 @@ OFFLINE_ENV = "AGENT_PREFLIGHT_OFFLINE"
 # Static rules that are precise enough to judge a command line on its own.
 # Rules such as "writes CLAUDE.md" are left out: the agent does that legitimately.
 COMMAND_RULES = frozenset({"AP101", "AP102", "AP203", "AP301", "AP302", "AP303", "AP403", "AP601", "AP801"})
+
+# Claude Code tools that run shell commands, and how to parse their commands.
+SHELL_TOOLS = {"Bash": BASH, "PowerShell": POWERSHELL}
 
 IGNORE_HINT = "False positive? You can silence it yourself; see: agent-preflight ignore --help"
 
@@ -72,9 +75,13 @@ def _offline() -> bool:
 
 
 def assess_command(
-    command: str, cwd: str | None, client: Client | None, ignore: IgnoreList | None = None
+    command: str,
+    cwd: str | None,
+    client: Client | None,
+    ignore: IgnoreList | None = None,
+    shell: str = BASH,
 ) -> Report:
-    """Build a report for a Bash command that is about to run."""
+    """Build a report for a shell command that is about to run."""
     report = Report(target="command")
 
     if touches_ignore_list(command):
@@ -86,7 +93,7 @@ def assess_command(
         if f.rule_id in COMMAND_RULES:
             report.add(replace(f, line=None))
 
-    for target in find_install_targets(command, cwd):
+    for target in find_install_targets(command, cwd, shell):
         name = target.repo.full_name
         found: list[Finding] = []
         if client is None:
@@ -113,13 +120,16 @@ def assess_command(
 def pre_tool_use(
     event: dict[str, Any], client: Client | None, ignore: IgnoreList | None = None
 ) -> dict[str, Any] | None:
-    if event.get("tool_name") != "Bash":
+    shell = SHELL_TOOLS.get(event.get("tool_name"))
+    if shell is None:
         return None
     command = (event.get("tool_input") or {}).get("command")
     if not isinstance(command, str) or not command.strip():
         return None
 
-    report = assess_command(command, event.get("cwd"), client, ignore if ignore is not None else IgnoreList.load())
+    report = assess_command(
+        command, event.get("cwd"), client, ignore if ignore is not None else IgnoreList.load(), shell
+    )
     verdict = report.verdict
     if verdict is Verdict.ALLOW:
         return None  # stay silent: never auto-approve
@@ -152,14 +162,15 @@ def pre_tool_use(
 
 
 def post_tool_use(event: dict[str, Any]) -> dict[str, Any] | None:
-    if event.get("tool_name") != "Bash":
+    shell = SHELL_TOOLS.get(event.get("tool_name"))
+    if shell is None:
         return None
     command = (event.get("tool_input") or {}).get("command")
     if not isinstance(command, str):
         return None
 
     reports = []
-    for target in find_install_targets(command, event.get("cwd")):
+    for target in find_install_targets(command, event.get("cwd"), shell):
         if target.kind != "git-clone" or not target.destination or not os.path.isdir(target.destination):
             continue
         report = scan_path(target.destination)
