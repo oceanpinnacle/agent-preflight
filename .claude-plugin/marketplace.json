@@ -1,6 +1,6 @@
 {
   "name": "agent-preflight",
-  "description": "Pre-install safety checks for AI agent skills, plugins and GitHub repositories",
+  "description": "See who made a skill or plugin and what it runs by itself before you install it",
   "owner": {
     "name": "oceanpinnacle"
   },
@@ -8,7 +8,7 @@
     {
       "name": "agent-preflight",
       "source": "./",
-      "description": "Checks GitHub repositories and agent skills for risk signals before Claude Code installs or runs them"
+      "description": "Shows who made a skill, plugin or GitHub repository and what it runs by itself, before Claude Code installs it. Asks you first when it finds risk signals"
     }
   ]
 }

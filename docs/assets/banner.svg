@@ -22,6 +22,6 @@
   <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
     <text x="320" y="138" font-size="64" font-weight="700" fill="#ffffff">agent-preflight</text>
     <text x="322" y="190" font-size="28" fill="#c9d1d9">Look before your agent installs.</text>
-    <text x="322" y="236" font-size="18" fill="#8b949e">Pre-install safety checks for Claude Code &amp; Codex skills, plugins and repos</text>
+    <text x="322" y="236" font-size="18" fill="#8b949e">See who made it and what it runs by itself, before the install</text>
   </g>
 </svg>

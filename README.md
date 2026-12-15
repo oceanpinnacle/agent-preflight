@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <b>Pre-install safety checks for AI agent skills, plugins and GitHub repositories.</b><br>
+  <b>Before Claude Code installs a skill, plugin or GitHub repository, see who made it and what it runs by itself.</b><br>
   <a href="#-quick-start">Quick start</a> ·
   <a href="#-how-it-works">How it works</a> ·
   <a href="#-what-it-detects">What it detects</a> ·
@@ -22,24 +22,30 @@
 
 ---
 
-AI coding agents such as Claude Code and Codex can pull skills, plugins and
-repositories straight from the internet and run them. `agent-preflight` sits in
-front of that step: it intercepts the install, inspects the source and the
-repository's reputation, and reports risk signals **before** anything lands on
-your machine.
+Claude Code can fetch skills, plugins and repositories straight from the
+internet. Some of them start programs by themselves: when a session begins,
+after every tool call, or as soon as a skill is opened. You rarely get to see
+that before you say yes.
+
+`agent-preflight` reads the repository in memory **before** the install and
+shows you, inside Claude Code:
 
 <p align="center">
-  <img src="docs/assets/demo-hook.svg" alt="agent-preflight asks for confirmation before Claude clones a look-alike repository" width="90%">
+  <img src="docs/assets/demo-hook.svg" alt="Before an install, agent-preflight shows who made a repository, how many files it checked and what runs without asking" width="90%">
 </p>
+
+If something looks risky, you are asked to confirm first.
 
 > [!NOTE]
 > Early development. Expect false positives and breaking changes.
 
 ## ✨ Highlights
 
-- 🛑 **Catches installs as they happen**: hooks into Claude Code and checks `git clone`, `npx skills add`, `pip`/`npm` installs from GitHub and more, before they run.
+- 👤 **Who made it**: person or organization, verified domain or not, age of the account and repository, stars.
+- ⚙️ **What runs by itself**: hooks, MCP servers, commands inside skills, tools allowed without asking, install scripts, editor tasks.
+- 🛑 **At the right moment**: shown before `git clone`, `npx skills add`, `gh skill install`, and `pip`/`npm` installs from GitHub run. Nothing to remember.
 - 🕵️ **Repository reputation**: brand-new repos and owners, star inflation, look-alike names of well-known skill repos, open malware reports.
-- 🔍 **Static scan**: hidden instructions, invisible Unicode, prompt injection, `curl`-to-shell, obfuscated payloads, credential access and exfiltration.
+- 🔍 **Static scan**: hidden instructions, prompt injection, `curl`-to-shell, hidden payloads, credential theft; also inside archives and office documents.
 - 📌 **Update pinning**: every installed skill is pinned by file hashes; updates are re-scanned, but only the files that changed.
 - 🪶 **Tiny supply chain**: Python standard library only. Nothing to `pip install` for the hook.
 - 🤝 **Never auto-approves**: Claude Code's normal permission prompts still apply.
@@ -105,7 +111,7 @@ change the ignore list. To stop this, disable or uninstall the plugin.
 ```mermaid
 flowchart LR
     A["Claude wants to run<br/>git clone / npx skills add / ..."] --> B{"agent-preflight<br/>PreToolUse"}
-    B -- "no signals" --> C["Normal permission prompt"]
+    B -- "no signals" --> C["Show who made it and what it runs,<br/>then the normal permission prompt"]
     B -- "risk signals" --> D["🟡 Ask you first"]
     B -- "strong signals" --> E["🔴 Deny and tell Claude why"]
     C --> F["Clone"]
@@ -116,7 +122,7 @@ flowchart LR
 
 | When | What happens |
 |---|---|
-| **Before a shell command** (`PreToolUse`, Bash and PowerShell) | Finds code the command is about to fetch from GitHub (`git clone`, `gh repo clone`, `npx skills add`, `claude plugin marketplace add`, `pip`/`npm`/`uvx` installs from GitHub), checks each repository's reputation, reads its files in memory, and shows you who made it and what it runs by itself. Also applies high-confidence rules to the command itself. Risk signals: you are asked to confirm. Strong signals in the command: it is denied and Claude is told why. |
+| **Before a shell command** (`PreToolUse`, Bash and PowerShell) | Finds code the command is about to fetch from GitHub (`git clone`, `gh repo clone`, `npx skills add`, `gh skill install`, `claude plugin marketplace add`, `pip`/`npm`/`uvx` installs from GitHub), checks each repository's reputation, reads its files in memory, and shows you who made it and what it runs by itself. Also applies high-confidence rules to the command itself. Risk signals: you are asked to confirm. Strong signals in the command: it is denied and Claude is told why. |
 | **After a `git clone`** (`PostToolUse`) | Statically scans the cloned directory, riskiest files first, and warns Claude and you before any of that code is used. If 45 seconds are not enough, it says so, shows what it found so far and asks Claude to run the full scan, which has no time limit. |
 | **Session start** (`SessionStart`) | Audits installed skills and plugins (`~/.claude/skills`, `~/.claude/plugins`, `~/.codex/...`, the project's `.claude/skills`). New ones are scanned in full, updated ones only in the changed files. If 90 seconds are not enough, it names the ones it did not check and continues in the next session. |
 
@@ -124,7 +130,7 @@ flowchart LR
 |---|---|
 | 🟢 **ALLOW** | Nothing above low severity. The hook only describes what is installed. |
 | 🟡 **ASK** | Medium or high severity signals. You decide. |
-| 🔴 **BLOCK** | Critical signals, such as credential access combined with an exfiltration endpoint. |
+| 🔴 **BLOCK** | Critical signals, such as credential access combined with an exfiltration endpoint. A command like this is denied. Files alone never cause a denial, because security documentation contains the same patterns: you are asked or warned instead. |
 
 Reputation results are cached for 6 hours, so repeated installs from the same
 repository do not call GitHub again. If GitHub is unreachable, its rate limit
@@ -162,9 +168,9 @@ instructions back into your agent through the report.
 ### What runs by itself
 
 Before an install, and in `scan`, you see what a repository, plugin or skill
-runs, or is allowed to run, without asking you. This is not a risk signal and does not change the
-verdict: many good plugins need it. It is what you should know before you say
-yes.
+runs, or is allowed to run, without asking you. This is not a risk signal and
+does not change the verdict: many good plugins need it. It is what you should
+know before you say yes.
 
 ```text
 agent-preflight: Before installing acme/pdf-tools
@@ -252,15 +258,18 @@ it for you; the hook will still ask you to confirm.
 
 No server, account or telemetry. The only data the tool sends is the name of
 the GitHub repository being checked, and the branch or files it reads, to
-GitHub. Results are stored
-on your computer. Details: [PRIVACY.md](PRIVACY.md).
+GitHub. Results are stored on your computer. Details: [PRIVACY.md](PRIVACY.md).
 
 ## 🛟 Troubleshooting and support
 
 - **Nothing seems to happen.** The hook is silent unless a command fetches code
-  from GitHub or looks risky. Check
-  that `python3 --version` or `python --version` prints 3.10 or later, and
-  that the plugin is enabled in `/plugin`.
+  from GitHub or looks risky. Check that `python3 --version` or
+  `python --version` prints 3.10 or later, and that the plugin is enabled in
+  `/plugin`.
+- **"Not checked" or "only 600 of 2,000 files".** Private repositories cannot be
+  read, and very large ones only in part within the time limit. A skill that
+  was not read in full needs your confirmation. After a clone, the files are
+  scanned again without that limit on their number.
 - **"Could not check reputation" or a rate limit message.** GitHub allows 60
   anonymous requests an hour. The hook resumes lookups by itself; `check`
   works again when the limit resets.

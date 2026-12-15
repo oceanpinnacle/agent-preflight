@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
 ### Added
 
 - Before Claude clones or installs a GitHub repository, the hook now reads it
@@ -69,6 +71,8 @@ All notable changes to this project are documented here. The format follows
 - After an update of this tool, skills and plugins that were already installed
   are checked again with the new rules. Before, this only happened when their
   files changed.
+- Credential theft (`AP990`) is no longer reported when one half of the evidence
+  is only in test code.
 - `npx skills add` was not recognized when the source named a skill, folder or
   branch, such as `owner/repo@skill` or `owner/repo/folder`.
 - A file with many unclosed HTML comments could slow a scan down enough for the
@@ -133,6 +137,7 @@ First release.
   rate limit is used up or GitHub is unreachable.
 - Standard library only; Python 3.10 or later.
 
-[Unreleased]: https://github.com/oceanpinnacle/agent-preflight/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/oceanpinnacle/agent-preflight/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/oceanpinnacle/agent-preflight/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/oceanpinnacle/agent-preflight/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/oceanpinnacle/agent-preflight/releases/tag/v0.1.0

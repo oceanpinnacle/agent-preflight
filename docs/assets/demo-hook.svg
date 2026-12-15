@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="980" height="230" viewBox="0 0 980 230" role="img" aria-label="Illustration: agent-preflight asks for confirmation before Claude clones a look-alike repository">
-  <rect width="980" height="230" rx="12" fill="#0d1117"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="292" viewBox="0 0 980 292" role="img" aria-label="Illustration: before an install, agent-preflight shows who made a repository, how many files it checked and what runs without asking">
+  <rect width="980" height="292" rx="12" fill="#0d1117"/>
   <rect width="980" height="36" rx="12" fill="#161b22"/>
   <rect y="24" width="980" height="12" fill="#161b22"/>
   <circle cx="22" cy="18" r="6" fill="#ff5f57"/>
@@ -7,11 +7,14 @@
   <circle cx="62" cy="18" r="6" fill="#28c840"/>
   <text x="490" y="23" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#8b949e">claude (illustration)</text>
   <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13.5" fill="#c9d1d9">
-    <text x="24" y="68"><tspan fill="#3fb950">&#x25CF;</tspan>&#160;<tspan font-weight="700">Bash</tspan>(git&#160;clone&#160;https://github.com/<tspan fill="#ffa657">anthropics-ai</tspan>/skills)</text>
-    <rect x="24" y="84" width="932" height="120" rx="8" fill="none" stroke="#e3b341" stroke-opacity="0.7"/>
-    <text x="44" y="112" fill="#e3b341" font-weight="700">agent-preflight&#160;found&#160;risk&#160;signals&#160;in&#160;this&#160;command:</text>
-    <text x="44" y="136">-&#160;<tspan fill="#ffa657">[HIGH]</tspan>&#160;<tspan fill="#d2a8ff">RP108</tspan>&#160;anthropics-ai/skills:&#160;Name&#160;closely&#160;imitates&#160;the&#160;well-known&#160;repository&#160;<tspan fill="#3fb950">anthropics/skills</tspan></text>
-    <text x="44" y="172">Do&#160;you&#160;want&#160;to&#160;proceed?</text>
-    <text x="44" y="192"><tspan fill="#79c0ff">&#x276F;&#160;1.&#160;Yes</tspan>&#160;&#160;&#160;&#160;&#160;2.&#160;No</text>
+    <text x="24" y="68"><tspan fill="#3fb950">●&#160;</tspan><tspan fill="#c9d1d9" font-weight="700">Bash</tspan><tspan fill="#c9d1d9">(npx&#160;skills&#160;add&#160;acme/pdf-tools)</tspan></text>
+    <rect x="24" y="84" width="932" height="184" rx="8" fill="none" stroke="#79c0ff" stroke-opacity="0.6"/>
+    <text x="44" y="112"><tspan fill="#79c0ff" font-weight="700">agent-preflight:&#160;Before&#160;installing&#160;acme/pdf-tools</tspan></text>
+    <text x="44" y="138"><tspan fill="#8b949e">Made&#160;by:&#160;</tspan><tspan fill="#c9d1d9">acme&#160;(personal&#160;account,&#160;created&#160;12&#160;days&#160;ago);&#160;repository&#160;created&#160;10&#160;days&#160;ago,&#160;3&#160;stars</tspan></text>
+    <text x="44" y="162"><tspan fill="#8b949e">Files:&#160;&#160;&#160;</tspan><tspan fill="#c9d1d9">14&#160;checked,&#160;no&#160;risk&#160;signals</tspan></text>
+    <text x="44" y="190"><tspan fill="#e3b341" font-weight="700">Runs&#160;or&#160;is&#160;allowed&#160;without&#160;asking&#160;you:</tspan></text>
+    <text x="44" y="212"><tspan fill="#c9d1d9">-&#160;node&#160;setup.js&#160;</tspan><tspan fill="#8b949e">(every&#160;time&#160;a&#160;session&#160;starts)</tspan></text>
+    <text x="44" y="232"><tspan fill="#c9d1d9">-&#160;MCP&#160;server&#160;"pdf":&#160;npx&#160;-y&#160;pdf-mcp&#160;</tspan><tspan fill="#8b949e">(while&#160;the&#160;plugin&#160;is&#160;enabled)</tspan></text>
+    <text x="44" y="252"><tspan fill="#c9d1d9">-&#160;python&#160;info.py&#160;</tspan><tspan fill="#8b949e">(before&#160;the&#160;skill&#160;is&#160;read)</tspan></text>
   </g>
 </svg>
