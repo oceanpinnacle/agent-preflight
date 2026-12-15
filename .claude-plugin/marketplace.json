@@ -1,5 +1,6 @@
 {
   "name": "agent-preflight",
+  "description": "Pre-install safety checks for AI agent skills, plugins and GitHub repositories",
   "owner": {
     "name": "oceanpinnacle"
   },
