@@ -26,13 +26,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # macOS runs in macos.yml on a schedule: its runners are often
+        # unavailable, and a job that never starts would fail every push.
         os: [ubuntu-latest, windows-latest]
         python: ["3.10", "3.14"]
-        # macOS runners are often unavailable; one job is enough because the
-        # code is pure Python and macOS shares POSIX path handling with Linux.
-        include:
-          - os: macos-latest
-            python: "3.14"
 
     steps:
       # Actions are pinned to commit SHAs (not tags) so a moved tag cannot
