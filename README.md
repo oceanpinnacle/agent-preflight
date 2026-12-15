@@ -118,7 +118,7 @@ flowchart LR
 |---|---|
 | **Before a shell command** (`PreToolUse`, Bash and PowerShell) | Finds code the command is about to fetch from GitHub (`git clone`, `gh repo clone`, `npx skills add`, `claude plugin marketplace add`, `pip`/`npm`/`uvx` installs from GitHub), checks each repository's reputation, and applies high-confidence rules to the command itself. Risk signals: you are asked to confirm. Strong signals: the command is denied and Claude is told why. |
 | **After a `git clone`** (`PostToolUse`) | Statically scans the cloned directory, riskiest files first, and warns Claude and you before any of that code is used. If 45 seconds are not enough, it says so, shows what it found so far and asks Claude to run the full scan, which has no time limit. |
-| **Session start** (`SessionStart`) | Audits installed skills and plugins (`~/.claude/skills`, `~/.claude/plugins`, `~/.codex/...`, the project's `.claude/skills`). New ones are scanned in full, updated ones only in the changed files. |
+| **Session start** (`SessionStart`) | Audits installed skills and plugins (`~/.claude/skills`, `~/.claude/plugins`, `~/.codex/...`, the project's `.claude/skills`). New ones are scanned in full, updated ones only in the changed files. If 90 seconds are not enough, it names the ones it did not check and continues in the next session. |
 
 | Verdict | Meaning |
 |---|---|
@@ -239,6 +239,9 @@ on your computer. Details: [PRIVACY.md](PRIVACY.md).
 - **"Scan not finished" after a clone.** The repository is too large to scan
   while Claude waits. Let Claude run the full scan it was given, or run the
   command from the message yourself, before using the clone.
+- **"Ran out of time" at session start.** Some installed skills or plugins were
+  not checked. Ask Claude to run the full audit from the message before using
+  them; those marked "too slow" are only checked that way.
 - **A finding looks wrong.** See [Silencing false positives](#-silencing-false-positives),
   and please report it.
 

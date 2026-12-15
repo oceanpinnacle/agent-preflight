@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format follows
   files first, stops itself after 45 seconds, reports what it found so far,
   and asks Claude to run the full scan, which has no time limit. Before this,
   Claude Code killed the hook after 60 seconds and nothing was reported.
+- The session-start audit does the same after 90 seconds. It keeps the results
+  so far, names the skills and plugins it did not check, and continues in the
+  next session. One that is too slow on its own is set aside, so it cannot stop
+  the others from being checked, and is named in every session until
+  `agent-preflight audit` has checked it.
 
 ### Changed
 

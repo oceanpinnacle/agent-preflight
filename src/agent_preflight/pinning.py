@@ -121,6 +121,8 @@ class PinStore:
     def __init__(self, path: Path):
         self.path = path
         self.units: dict[str, dict[str, Any]] = {}
+        # Units too slow for the session-start audit; only a full audit tries them.
+        self.too_slow: set[str] = set()
         self.existed = False
 
     @classmethod
@@ -132,12 +134,16 @@ class PinStore:
             return store
         if isinstance(data, dict) and data.get("version") == STORE_VERSION and isinstance(data.get("units"), dict):
             store.units = data["units"]
+            too_slow = data.get("too_slow")
+            store.too_slow = {k for k in too_slow if isinstance(k, str)} if isinstance(too_slow, list) else set()
             store.existed = True
         return store
 
     def save(self) -> None:
-        payload = json.dumps({"version": STORE_VERSION, "units": self.units}, indent=1, sort_keys=True)
-        write_atomic(self.path, payload)
+        data: dict[str, Any] = {"version": STORE_VERSION, "units": self.units}
+        if self.too_slow:
+            data["too_slow"] = sorted(self.too_slow)
+        write_atomic(self.path, json.dumps(data, indent=1, sort_keys=True))
 
 
 def write_atomic(path: Path, text: str) -> None:
@@ -204,6 +210,7 @@ def audit_unit(unit: Path, store: PinStore) -> UnitResult:
         "findings": [f.to_dict() for f in file_findings],
         "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    store.too_slow.discard(key)
     return UnitResult(str(unit), status, sorted(to_scan) if status == CHANGED else [], report)
 
 
@@ -217,21 +224,29 @@ def _self_root() -> Path | None:
     return here.parents[2] if len(here.parents) > 2 else None
 
 
+def installed_units(roots: Iterable[Path]) -> list[Path]:
+    """Every unit under ``roots`` except this tool itself."""
+    self_root = _self_root()
+    units = discover_units([r.resolve() for r in roots])
+    return [u for u in units if self_root is None or u.resolve() != self_root]
+
+
+def forget_removed(store: PinStore, roots: Iterable[Path], units: Iterable[Path]) -> None:
+    """Drop stored units under ``roots`` that are not installed any more."""
+    present = {str(u.resolve()) for u in units}
+    root_list = [r.resolve() for r in roots]
+
+    def gone(key: str) -> bool:
+        return key not in present and any(Path(key).is_relative_to(r) for r in root_list)
+
+    store.units = {key: pin for key, pin in store.units.items() if not gone(key)}
+    store.too_slow = {key for key in store.too_slow if not gone(key)}
+
+
 def audit(roots: Iterable[Path], store: PinStore) -> list[UnitResult]:
     """Audit every unit under ``roots`` and update ``store`` (not saved)."""
-    self_root = _self_root()
-    root_list = [r.resolve() for r in roots]
-    results = []
-    present: set[str] = set()
-    for unit in discover_units(root_list):
-        resolved = unit.resolve()
-        if self_root is not None and resolved == self_root:
-            continue
-        present.add(str(resolved))
-        results.append(audit_unit(unit, store))
-
-    # Forget units that were removed from the audited roots.
-    for key in list(store.units):
-        if key not in present and any(Path(key).is_relative_to(r) for r in root_list):
-            del store.units[key]
+    roots = list(roots)
+    units = installed_units(roots)
+    results = [audit_unit(unit, store) for unit in units]
+    forget_removed(store, roots, units)
     return results

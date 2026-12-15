@@ -123,8 +123,10 @@ def _cmd_audit(args: argparse.Namespace) -> int:
 
     roots = [Path(r) for r in args.root] if args.root else default_roots(args.project)
     store = PinStore.load(Path(args.store) if args.store else default_store_path())
-    results = audit(roots, store)
-    store.save()
+    try:
+        results = audit(roots, store)
+    finally:
+        store.save()  # keep what was checked even when interrupted
     if not args.no_ignore:
         ignore = IgnoreList.load()
         for r in results:

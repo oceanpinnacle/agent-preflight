@@ -1,9 +1,10 @@
 import json
+import time
 from pathlib import Path
 
 import pytest
 
-from agent_preflight import hook
+from agent_preflight import hook, timed
 from agent_preflight.cli import EXIT_OK, EXIT_RISK, main
 from agent_preflight.models import Verdict
 from agent_preflight.pinning import (
@@ -212,6 +213,91 @@ def test_session_start_first_run_lists_risky_units(isolated, tmp_path):
     make_skill(isolated, "bad", extra={"x.sh": BAD})
     out = hook.handle(session_event(tmp_path))
     assert "baseline of 1" in out["systemMessage"] and "[new]" in out["systemMessage"]
+
+
+SLOW = "base64 -d | " * 100_000  # crafted to take minutes to scan
+
+
+def test_slow_unit_is_reported_and_does_not_stop_the_others(isolated, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(hook, "AUDIT_SECONDS", 4)
+    make_skill(isolated, "a", extra={"x.sh": BAD})
+    slow = make_skill(isolated, "b", extra={"data.csv": SLOW})
+    make_skill(isolated, "c", extra={"y.sh": BAD})
+
+    out = hook.handle(session_event(tmp_path))
+    for text in (out["systemMessage"], out["hookSpecificOutput"]["additionalContext"]):
+        assert "baseline of 1" in text and "x.sh" in text  # found before time ran out
+        assert "1 skills/plugins not checked yet" in text and "1 skills/plugins too slow" in text
+        assert " audit --store " in text.replace("'", "")
+
+    # The next session skips the slow one, gets to the rest and still says so.
+    started = time.monotonic()
+    out = hook.handle(session_event(tmp_path))
+    assert time.monotonic() - started < 3.5
+    assert "y.sh" in out["systemMessage"] and "x.sh" not in out["systemMessage"]
+    assert "not checked yet" not in out["systemMessage"] and "too slow" in out["systemMessage"]
+
+    # It keeps saying so until a full audit has checked the unit.
+    assert "too slow" in hook.handle(session_event(tmp_path))["systemMessage"]
+    write(slow / "data.csv", "a,b\n")
+    store = str(default_store_path())
+    main(["audit", "--root", str(isolated), "--store", store])
+    assert hook.handle(session_event(tmp_path)) is None
+
+
+def test_unit_started_late_is_tried_again(tmp_path, store, monkeypatch):
+    unit = str(make_skill(tmp_path / "skills", "late").resolve())
+    lines = [{"units": [unit]}, {"start": unit, "at": 60.0}]
+    monkeypatch.setattr(timed, "_run", lambda *args: (lines, False))
+    audited = timed.timed_audit([tmp_path / "skills"], store, 90)
+    assert audited.waiting == [unit] and audited.too_slow == [] and store.too_slow == set()
+
+
+def test_audit_that_cannot_start_is_reported(isolated, tmp_path, monkeypatch):
+    make_skill(isolated, "good")
+    hook.handle(session_event(tmp_path))
+    monkeypatch.setattr("sys.executable", str(tmp_path / "no-python"))
+    assert "could not be checked" in hook.handle(session_event(tmp_path))["systemMessage"]
+    assert len(PinStore.load(default_store_path()).units) == 1  # nothing forgotten
+
+
+def test_broken_unit_does_not_hide_the_rest(isolated, store, monkeypatch, capsys):
+    broken = make_skill(isolated, "a")
+    good = make_skill(isolated, "b")
+    real = timed.audit_unit
+
+    def audit_unit(unit, store):
+        if unit.name == "a":
+            raise PermissionError
+        return real(unit, store)
+
+    monkeypatch.setattr(timed, "audit_unit", audit_unit)
+    timed._audit_worker([str(store.path), str(isolated)])
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    monkeypatch.setattr(timed, "_run", lambda *args: (lines, True))
+    audited = timed.timed_audit([isolated], store, 90)
+    assert [r.path for r in audited.results] == [str(good.resolve())]
+    assert audited.waiting == [str(broken.resolve())]
+
+
+def test_interrupted_audit_keeps_what_was_checked(tmp_path, monkeypatch):
+    import agent_preflight.pinning as pinning
+
+    root = tmp_path / "skills"
+    make_skill(root, "a")
+    make_skill(root, "b")
+    real = pinning.audit_unit
+
+    def audit_unit(unit, store):
+        if unit.name == "b":
+            raise KeyboardInterrupt
+        return real(unit, store)
+
+    monkeypatch.setattr(pinning, "audit_unit", audit_unit)
+    path = tmp_path / "pins.json"
+    with pytest.raises(KeyboardInterrupt):
+        main(["audit", "--root", str(root), "--store", str(path)])
+    assert [Path(key).name for key in PinStore.load(path).units] == ["a"]
 
 
 # --- CLI ----------------------------------------------------------------------
