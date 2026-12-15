@@ -109,6 +109,12 @@ def test_file_changed_in_the_archive_is_read_again(look):
     assert rules(result) == [("AP301", "x.sh")]
 
 
+def test_other_line_ends_in_the_archive_are_the_same_file(look):
+    files = {f"f{i}.md": b"one\ntwo\n" for i in range(5)}
+    github = FakeGitHub(files, archive={n: d.replace(b"\n", b"\r\n") for n, d in files.items()})
+    assert look(github, "git clone https://github.com/acme/tool").complete and len(github.requests) == 1
+
+
 def test_too_many_missing_files_are_not_a_complete_check(look):
     files = {f"f{i}.txt": b"x\n" for i in range(peek.MAX_SINGLE_FILES + 5)}
     result = look(FakeGitHub(files, archive={}), "git clone https://github.com/acme/tool")
@@ -163,6 +169,17 @@ def test_broken_archive_is_reported(data):
 
 def test_links_are_not_followed():
     assert peek.unpack(make_archive({"a": b"1"})) == {"a": b"1"}
+
+
+def test_download_that_only_trickles_is_given_up(monkeypatch):
+    class Trickle:
+        def read1(self, size):
+            return b"x"
+
+    monkeypatch.setattr(peek, "DOWNLOAD_SECONDS", 0.05)
+    with pytest.raises(OSError):
+        peek._read_in_time(Trickle(), 1 << 40)
+    assert peek._read_in_time(io.BytesIO(b"abc" * 10), 7) == b"abcabca"
 
 
 def test_redirects_stay_on_github():

@@ -158,6 +158,15 @@ def test_correlate_credential_plus_exfil_is_critical():
     assert extra[0].severity is Severity.CRITICAL
 
 
+@pytest.mark.parametrize(
+    "reads, sends, expected",
+    [("a.py", "tests/test_b.py", 0), ("tests/test_a.py", "b.py", 0), ("tests/test_a.py", "tests/test_a.py", 1)],
+)
+def test_correlate_ignores_a_side_that_is_only_in_tests(reads, sends, expected):
+    found = [Finding("AP501", Severity.HIGH, "m", reads, 1), Finding("AP601", Severity.HIGH, "m", sends, 9)]
+    assert len(correlate(found)) == expected
+
+
 def test_correlate_needs_both_sides():
     assert correlate([Finding("AP501", Severity.HIGH, "m")]) == []
     assert correlate([Finding("AP601", Severity.HIGH, "m")]) == []

@@ -19,7 +19,7 @@ from agent_preflight import __version__
 
 API_ROOT = "https://api.github.com"
 TIMEOUT_SECONDS = 10
-MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # file lists are the largest, up to 7 MB
 
 # GitHub owner and repository names are restricted to these characters, which
 # is also what makes them safe to echo in reports.

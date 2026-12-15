@@ -21,7 +21,6 @@ from __future__ import annotations
 import ipaddress
 import re
 from bisect import bisect_right
-from collections import Counter
 from dataclasses import dataclass
 from typing import Callable, Iterator
 
@@ -776,10 +775,15 @@ def _scan(
 
 
 def correlate(findings: list[Finding]) -> list[Finding]:
-    """Cross-file signals derived from the combination of findings."""
-    ids = Counter(f.rule_id for f in findings)
+    """Cross-file signals derived from the combination of findings.
+
+    Test code often contains one of the two on purpose, so it only counts when
+    the same file contains both.
+    """
+    reads = {f.file or "" for f in findings if f.rule_id in CREDENTIAL_RULES}
+    sends = {f.file or "" for f in findings if f.rule_id in EXFIL_RULES}
     extra: list[Finding] = []
-    if any(ids[r] for r in CREDENTIAL_RULES) and any(ids[r] for r in EXFIL_RULES):
+    if reads & sends or all(any(not _TEST_PATH.search(name) for name in names) for names in (reads, sends)):
         extra.append(
             Finding(
                 "AP990",

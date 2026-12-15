@@ -16,11 +16,13 @@ import hashlib
 import io
 import json
 import tarfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from typing import BinaryIO
 
 from agent_preflight import __version__, rules
 from agent_preflight.autorun import MAX_CONFIG_BYTES, find_autoruns
@@ -33,12 +35,15 @@ from agent_preflight.timed import run_limited, say
 
 ARCHIVE_HOST = "codeload.github.com"
 RAW_HOST = "raw.githubusercontent.com"
-TIMEOUT_SECONDS = 8
+TIMEOUT_SECONDS = 8  # without any data
+DOWNLOAD_SECONDS = 12  # for one whole download
 MAX_ARCHIVE_BYTES = 60 * 1024 * 1024
 MAX_UNPACKED_BYTES = 250 * 1024 * 1024
 # Read one by one: files an archive left out, or the riskiest of a huge repository.
-MAX_SINGLE_FILES = 60
-MAX_SINGLE_BYTES = 2 * 1024 * 1024
+MAX_SINGLE_FILES = 600
+MAX_SINGLE_BYTES = 16 * 1024 * 1024
+MAX_SINGLE_TOTAL = 100 * 1024 * 1024
+SINGLE_SECONDS = 8  # no new downloads after this; what is missing is reported
 
 
 class _Unavailable(Exception):
@@ -56,12 +61,28 @@ class _SameHost(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _read_in_time(response: BinaryIO, limit: int) -> bytes:
+    """Up to ``limit`` bytes. A connection that only trickles is given up."""
+    deadline = time.monotonic() + DOWNLOAD_SECONDS
+    parts: list[bytes] = []
+    size = 0
+    while size < limit:
+        part = response.read1(min(limit - size, 1024 * 1024))  # type: ignore[attr-defined]
+        if not part:
+            break
+        parts.append(part)
+        size += len(part)
+        if time.monotonic() > deadline:
+            raise TimeoutError
+    return b"".join(parts)
+
+
 def _download(host: str, path: str, limit: int) -> bytes | None:
     """The body of an https URL, or None if it is longer than ``limit``."""
     request = urllib.request.Request(f"https://{host}/{path}", headers={"User-Agent": f"agent-preflight/{__version__}"})
     try:
         with urllib.request.build_opener(_SameHost).open(request, timeout=TIMEOUT_SECONDS) as response:
-            body = response.read(limit + 1)
+            body = _read_in_time(response, limit + 1)
     except urllib.error.HTTPError as exc:
         raise _Unavailable("not found or not public" if exc.code == 404 else f"GitHub returned HTTP {exc.code}") from None
     except OSError as exc:
@@ -114,6 +135,17 @@ def _same(data: bytes, sha: str) -> bool:
     return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest() == sha
 
 
+def _as_stored(data: bytes, sha: str) -> bytes | None:
+    """The file as git stores it, or None if the archive holds something else.
+
+    With ``eol=crlf`` in ``.gitattributes`` only the line ends differ.
+    """
+    for version in (data, data.replace(b"\r\n", b"\n")):
+        if _same(version, sha):
+            return version
+    return None
+
+
 # --- what would be installed ------------------------------------------------------------
 
 
@@ -136,13 +168,17 @@ def in_scope(names: list[str], target: InstallTarget) -> list[str]:
 
 
 def _read_single(repo_path: str, ref: str, names: list[str]) -> dict[str, bytes]:
+    deadline = time.monotonic() + SINGLE_SECONDS
+
     def read(name: str) -> bytes | None:
+        if time.monotonic() > deadline:
+            return None
         try:
             return _download(RAW_HOST, f"{repo_path}/{urllib.parse.quote(ref)}/{urllib.parse.quote(name)}", MAX_SINGLE_BYTES)
         except _Unavailable:
             return None
 
-    with ThreadPoolExecutor(8) as pool:
+    with ThreadPoolExecutor(16) as pool:
         return {name: data for name, data in zip(names, pool.map(read, names)) if data is not None}
 
 
@@ -164,9 +200,16 @@ def _collect(target: InstallTarget, use_api: bool) -> tuple[dict[str, bytes], in
         return {n: contents[n] for n in names}, len(names), False
 
     names = in_scope(sorted(tree.files.keys() | contents.keys()), target)
-    contents = {n: contents[n] for n in names if n in contents and _same(contents[n], tree.files.get(n, ("", 0))[0])}
-    missing = sorted((n for n in names if n in tree.files and n not in contents), key=priority)
-    contents |= _read_single(repo_path, ref, missing[:MAX_SINGLE_FILES])
+    stored = {n: _as_stored(contents[n], tree.files[n][0]) for n in names if n in contents and n in tree.files}
+    contents = {n: data for n, data in stored.items() if data is not None}
+    missing: list[str] = []
+    size = 0
+    for name in sorted((n for n in names if n in tree.files and n not in contents), key=priority):
+        size += tree.files[name][1]
+        if len(missing) == MAX_SINGLE_FILES or size > MAX_SINGLE_TOTAL:
+            break
+        missing.append(name)
+    contents |= _read_single(repo_path, ref, missing)
     return contents, sum(n in tree.files for n in names), tree.complete
 
 
