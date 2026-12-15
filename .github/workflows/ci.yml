@@ -1,9 +1,18 @@
 name: CI
 
+# Changes that touch only documentation do not run the tests.
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+      - "LICENSE"
   pull_request:
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+      - "LICENSE"
 
 # Read-only token: tests never need to write to the repository.
 permissions:
