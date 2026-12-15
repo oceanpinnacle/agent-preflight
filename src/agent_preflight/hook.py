@@ -52,7 +52,7 @@ from agent_preflight.peek import timed_peek
 from agent_preflight.render import brief_autoruns, describe_maker
 from agent_preflight.reputation import check_repo, typosquat_target
 from agent_preflight.rules import scan_text
-from agent_preflight.pinning import CHANGED, NEW, PinStore, UnitResult, default_roots, default_store_path
+from agent_preflight.pinning import NEW, RECHECKED, UNCHANGED, PinStore, UnitResult, default_roots, default_store_path
 from agent_preflight.timed import TimedAudit, timed_audit, timed_scan
 
 MAX_STDIN_BYTES = 1024 * 1024
@@ -344,6 +344,8 @@ def _describe_unit(result: UnitResult) -> str:
     path = _short_path(result.path)
     if result.status == NEW:
         what = "new"
+    elif result.status == RECHECKED:
+        what = "not changed; found by newer rules"
     else:
         shown = ", ".join(result.changed_files[:5])
         more = f" (+{len(result.changed_files) - 5} more)" if len(result.changed_files) > 5 else ""
@@ -382,7 +384,7 @@ def session_start(event: dict[str, Any], ignore: IgnoreList | None = None) -> di
         ignore.apply_to_unit(r.report, r.path, pin.get("files", {}))
 
     risky = [
-        r for r in results if r.status in (NEW, CHANGED) and r.report.verdict is not Verdict.ALLOW
+        r for r in results if r.status != UNCHANGED and r.report.verdict is not Verdict.ALLOW
     ]
     unchecked = _describe_unchecked(audited)
     baseline = f"agent-preflight recorded a baseline of {len(results)} installed skills/plugins"
@@ -397,7 +399,7 @@ def session_start(event: dict[str, Any], ignore: IgnoreList | None = None) -> di
         intro = (
             f"{baseline}; these have risk signals:"
             if first_run
-            else "agent-preflight found risk signals in new or updated skills/plugins:"
+            else "agent-preflight found new risk signals in installed skills/plugins:"
         )
         context.append(
             f"{intro}\n{body}\n"

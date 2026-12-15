@@ -10,6 +10,7 @@ from agent_preflight.models import Verdict
 from agent_preflight.pinning import (
     CHANGED,
     NEW,
+    RECHECKED,
     UNCHANGED,
     PinStore,
     audit,
@@ -115,6 +116,27 @@ def test_update_rescans_only_changed_files(tmp_path, store, monkeypatch):
     assert result.changed_files == ["b.sh"]
     assert scanned == ["b.sh"]
     assert result.report.verdict is Verdict.ASK
+
+
+def test_new_rules_are_applied_to_unchanged_skills(tmp_path, store):
+    make_skill(tmp_path / "skills", "a", body=BAD)
+    make_skill(tmp_path / "skills", "b")
+    audit([tmp_path / "skills"], store)
+    for pin in store.units.values():  # as an older version, without this rule, saved it
+        del pin["rules"]
+        pin["findings"] = []
+    results = {Path(r.path).name: r for r in audit([tmp_path / "skills"], store)}
+    assert (results["a"].status, results["b"].status) == (RECHECKED, UNCHANGED)
+    assert results["a"].report.verdict is Verdict.ASK and "found by newer rules" in hook._describe_unit(results["a"])
+    assert {r.status for r in audit([tmp_path / "skills"], store)} == {UNCHANGED}
+
+
+def test_known_findings_are_not_announced_again_after_an_update(tmp_path, store):
+    make_skill(tmp_path / "skills", "a", body=BAD)
+    audit([tmp_path / "skills"], store)
+    for pin in store.units.values():
+        del pin["rules"]
+    assert [r.status for r in audit([tmp_path / "skills"], store)] == [UNCHANGED]
 
 
 def test_removed_file_counts_as_change_and_drops_its_findings(tmp_path, store):

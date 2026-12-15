@@ -142,15 +142,19 @@ and can take a little while; later sessions only hash files (about a second).
 |---|---|---|
 | Hidden text | Unicode tag characters, bidi overrides, zero-width characters, instructions in HTML comments | `AP101`–`AP105` |
 | Prompt injection | Overriding earlier instructions, hiding actions from the user, permission-bypass flags | `AP201`–`AP203` |
-| Remote code | `curl`/`wget` piped to a shell, PowerShell download-and-run, decoded payload piped to a shell | `AP301`–`AP303` |
-| Obfuscation | `eval` of decoded data, long base64 blobs, encoded PowerShell | `AP401`–`AP403` |
+| Remote code | `curl`/`wget` piped to a shell, PowerShell download-and-run, decoded payload piped to a shell, code run straight from GitHub, password-protected downloads, unknown package registries | `AP301`–`AP306` |
+| Obfuscation | `eval` of decoded or unpacked data, long base64 blobs, encoded PowerShell | `AP401`–`AP404` |
 | Credentials | SSH keys, cloud and registry credentials, browser, keychain and wallet secrets | `AP501`–`AP502` |
-| Exfiltration | Webhook and tunneling endpoints, raw IP URLs | `AP601`–`AP602` |
+| Exfiltration | Webhook and tunneling endpoints, raw IP URLs, sending all environment variables or a `.env` file | `AP601`–`AP604` |
 | Persistence | Writes to agent instruction files, shell startup files, cron, launch agents, Run keys | `AP701`–`AP702` |
-| Destructive | Recursive delete of the root or home directory | `AP801` |
-| Not reviewable | Bundled executables, links leading out of the folder, files that could not be fully scanned | `AP901`–`AP907` |
+| Destructive | Recursive delete of the root or home directory, turning off malware protection | `AP801`–`AP803` |
+| Not reviewable | Bundled executables, compiled Python, locked archives, files hidden in `.git`, links leading out of the folder, files that could not be fully scanned | `AP901`–`AP910` |
 | Combined | Credential access **and** an exfiltration endpoint in the same unit | `AP990` |
 | Reputation | Repo and owner age, star inflation, look-alike names, malware reports | `RP101`–`RP109` |
+
+Archives and office documents are opened in memory and their contents checked
+like other files. Text inside PDF files and images is not read, and an unknown
+npm or PyPI package is not looked up: no finding does not mean safe.
 
 Findings never quote the scanned content, so a malicious skill cannot smuggle
 instructions back into your agent through the report.

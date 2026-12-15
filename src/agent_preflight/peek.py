@@ -27,6 +27,7 @@ from agent_preflight.autorun import MAX_CONFIG_BYTES, find_autoruns
 from agent_preflight.commands import InstallTarget
 from agent_preflight.github import GitHubClient, GitHubError
 from agent_preflight.models import AutoRun, Finding, Report
+from agent_preflight.opaque import Limited, TooMuchData
 from agent_preflight.scanner import FULL_FILE_BYTES, priority, scan_bytes
 from agent_preflight.timed import run_limited, say
 
@@ -68,35 +69,19 @@ def _download(host: str, path: str, limit: int) -> bytes | None:
     return body if len(body) <= limit else None
 
 
-class _Limited(io.RawIOBase):
-    """Stops a small archive from unpacking to an enormous size."""
-
-    def __init__(self, stream: gzip.GzipFile, limit: int):
-        self._stream, self._left = stream, limit
-
-    def readable(self) -> bool:
-        return True
-
-    def readinto(self, buffer) -> int:  # type: ignore[no-untyped-def]
-        data = self._stream.read(len(buffer))
-        self._left -= len(data)
-        if self._left < 0:
-            raise _Unavailable("the archive unpacks to too much data")
-        buffer[: len(data)] = data
-        return len(data)
-
-
 def unpack(archive: bytes, limit: int = MAX_UNPACKED_BYTES) -> dict[str, bytes]:
     """Regular files of a GitHub archive, by path inside the repository."""
     files: dict[str, bytes] = {}
     try:
-        stream = _Limited(gzip.GzipFile(fileobj=io.BytesIO(archive)), limit)
+        stream = Limited(gzip.GzipFile(fileobj=io.BytesIO(archive)), limit)
         with tarfile.open(fileobj=io.BufferedReader(stream), mode="r|") as tar:
             for member in tar:
                 name = member.name.partition("/")[2]  # below "<name>-<commit>/"
                 if member.isfile() and name:
                     content = tar.extractfile(member)
                     files[name] = content.read() if content else b""
+    except TooMuchData:
+        raise _Unavailable("the archive unpacks to too much data") from None
     except (tarfile.TarError, EOFError, OSError, ValueError) as exc:
         raise _Unavailable(f"the archive could not be read ({type(exc).__name__})") from None
     return files
@@ -208,7 +193,7 @@ def worker(args: list[str]) -> None:
     autoruns = find_autoruns(contents, read)
     say({"total": total, "certain": certain, "autoruns": [[a.when, a.what, a.file] for a in autoruns]})
     for name in sorted(contents, key=priority):
-        say({"findings": [f.to_dict() for f in scan_bytes(contents[name], name, FULL_FILE_BYTES)]})
+        say({"findings": [f.to_dict() for f in scan_bytes(contents[name], name, FULL_FILE_BYTES, shipped=True)]})
 
 
 @dataclass

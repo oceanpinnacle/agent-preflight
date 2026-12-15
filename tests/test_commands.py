@@ -169,3 +169,38 @@ def test_other_skills_sources_are_left_alone(source):
 def test_branch_of_a_clone():
     (t,) = find_install_targets("git clone -b dev https://github.com/acme/tool x", "/w")
     assert t.ref == "dev" and t.destination.endswith("x")
+
+
+@pytest.mark.parametrize(
+    "command, ref",
+    [
+        ("npx -y github:acme/tool", None),
+        ("npx github:acme/tool#dev setup", "dev"),
+        ("npm install acme/tool#v2", "v2"),
+        ("pip install git+https://github.com/acme/tool.git@dev", "dev"),
+        ("pip install git+https://github.com/acme/tool@v1#egg=tool", "v1"),
+        ("pip install git+https://github.com/acme/tool.git", None),
+        ("pip install git+ssh://git@github.com/acme/tool.git", None),
+    ],
+)
+def test_package_from_github_and_its_branch(command, ref):
+    (t,) = find_install_targets(command)
+    assert (t.repo.full_name, t.kind, t.ref) == ("acme/tool", "package", ref)
+
+
+@pytest.mark.parametrize(
+    "arguments, ref, subpath, skills",
+    [
+        ("install acme/tool", None, None, ()),
+        ("add acme/tool pdf@v1.2 --agent claude-code --scope user", "v1.2", None, ("pdf",)),
+        ("install --scope=user acme/tool skills/x/pdf --pin abc123", "abc123", "skills/x/pdf", ()),
+    ],
+)
+def test_gh_skill_install(arguments, ref, subpath, skills):
+    (t,) = find_install_targets(f"gh skill {arguments}")
+    assert (t.repo.full_name, t.kind, t.ref, t.subpath, t.skills) == ("acme/tool", "skills-add", ref, subpath, skills)
+
+
+@pytest.mark.parametrize("command", ["gh skill install ./x --from-local", "gh skill install", "gh skill list", "npx cowsay"])
+def test_commands_that_install_nothing_from_github(command):
+    assert find_install_targets(command) == []

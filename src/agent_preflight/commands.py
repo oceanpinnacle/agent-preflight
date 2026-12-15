@@ -1,7 +1,7 @@
 """Find install targets inside a shell command line.
 
 This is a best-effort parser for the commands an agent typically runs to pull
-code: ``git clone``, ``gh repo clone``, ``npx skills add``,
+code: ``git clone``, ``gh repo clone``, ``npx skills add``, ``gh skill install``,
 ``claude plugin marketplace add`` and package installs from GitHub. It does
 not try to be a full shell parser; anything it cannot read is left to the
 static command rules and the agent's normal permission flow.
@@ -43,6 +43,7 @@ _GIT_GLOBAL_VALUE_OPTS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--n
 _PACKAGE_MANAGERS = frozenset({"pip", "pip3", "uv", "pipx", "uvx", "npm", "pnpm", "yarn", "bun", "npx", "bunx"})
 _NPM_LIKE = frozenset({"npm", "pnpm", "yarn", "bun"})
 _GITHUB_IN_TOKEN = re.compile(r"github\.com[/:](?P<owner>[A-Za-z0-9][\w.-]*)/(?P<name>[A-Za-z0-9][\w.-]*)", re.I)
+_GITHUB_PREFIX = re.compile(r"^github:", re.I)
 _NPM_GITHUB_SHORTHAND = re.compile(r"^(github:)?(?P<owner>[A-Za-z0-9][\w.-]*)/(?P<name>[A-Za-z0-9][\w.-]*?)(#.*)?$")
 
 
@@ -160,6 +161,37 @@ def _gh_repo_clone(argv: list[str], cwd: str | None) -> InstallTarget | None:
     return InstallTarget(repo, "git-clone", destination)
 
 
+_GH_SKILL_VALUE_OPTS = frozenset({"--agent", "--dir", "--pin", "--scope"})
+
+
+def _gh_skill_install(argv: list[str]) -> InstallTarget | None:
+    """gh skill install <repository> [<skill[@version]> | <folder>] [--pin ref]."""
+    if len(argv) < 4 or argv[1] not in ("skill", "skills") or argv[2] not in ("install", "add"):
+        return None
+    if any(a in ("--from-local", "--from-local=true") for a in argv):
+        return None
+    positional: list[str] = []
+    ref: str | None = None
+    i = 3
+    while i < len(argv):
+        name, has_value, value = argv[i].partition("=")
+        if name in _GH_SKILL_VALUE_OPTS and not has_value:
+            i += 1
+            value = argv[i] if i < len(argv) else ""
+        if name == "--pin":
+            ref = value or None
+        elif not name.startswith("-"):
+            positional.append(argv[i])
+        i += 1
+    repo = parse_repo(positional[0]) if positional else None
+    if repo is None:
+        return None
+    skill, _, version = positional[1].partition("@") if len(positional) > 1 else ("", "", "")
+    if "/" in skill:
+        return InstallTarget(repo, "skills-add", None, ref or version or None, skill.removesuffix("/SKILL.md"))
+    return InstallTarget(repo, "skills-add", None, ref or version or None, None, (skill,) if skill else ())
+
+
 def _first_repo_after(argv: list[str], start: int) -> RepoRef | None:
     for arg in argv[start:]:
         if arg.startswith("-"):
@@ -242,6 +274,15 @@ def _claude_plugin(argv: list[str]) -> InstallTarget | None:
     return None
 
 
+def _package_ref(arg: str) -> str | None:
+    """The branch, tag or commit in "...#ref" (npm) or "git+https://...@ref" (Python)."""
+    source, _, fragment = arg.partition("#")
+    if fragment and "=" not in fragment and not fragment.startswith("semver:"):
+        return fragment
+    m = re.search(r"github\.com[/:][^/\s]+/[^/@\s]+@([^\s]+)$", source, re.I)
+    return m.group(1) if m else None
+
+
 def _package_install(program: str, argv: list[str]) -> list[InstallTarget]:
     """Package installs whose source is a GitHub repository."""
     targets: list[InstallTarget] = []
@@ -253,14 +294,14 @@ def _package_install(program: str, argv: list[str]) -> list[InstallTarget]:
         if m:
             repo = parse_repo(f"{m.group('owner')}/{m.group('name')}")
             if repo:
-                targets.append(InstallTarget(repo, "package"))
+                targets.append(InstallTarget(repo, "package", None, _package_ref(arg)))
             continue
-        if is_npm_install and not arg.startswith("@"):
+        if (is_npm_install or _GITHUB_PREFIX.match(arg)) and not arg.startswith("@"):
             m = _NPM_GITHUB_SHORTHAND.match(arg)
             if m:
                 repo = parse_repo(f"{m.group('owner')}/{m.group('name')}")
                 if repo:
-                    targets.append(InstallTarget(repo, "package"))
+                    targets.append(InstallTarget(repo, "package", None, _package_ref(arg)))
     return targets
 
 
@@ -292,7 +333,7 @@ def find_install_targets(command: str, cwd: str | None = None, shell: str = BASH
             t = _git_clone(argv, current_dir)
             found = [t] if t else []
         elif program == "gh":
-            t = _gh_repo_clone(argv, current_dir)
+            t = _gh_repo_clone(argv, current_dir) or _gh_skill_install(argv)
             found = [t] if t else []
         elif program == "claude":
             t = _claude_plugin(argv)

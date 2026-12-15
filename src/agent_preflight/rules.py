@@ -27,6 +27,10 @@ from typing import Callable, Iterator
 
 from agent_preflight.models import Finding, Severity
 
+# Raise this when rules are added or changed: installed skills that did not
+# change are then scanned once more at the next session start.
+RULES_VERSION = 2
+
 MARKDOWN_SUFFIXES = (".md", ".markdown", ".mdx")
 # Files an agent reads as instructions; hidden characters matter most here.
 PROSE_SUFFIXES = MARKDOWN_SUFFIXES + (".txt", ".rst")
@@ -215,6 +219,46 @@ def _writes_agent_file(m: re.Match[str]) -> bool:
     return False
 
 
+# Public package sources: the official ones, large mirrors and this computer.
+_KNOWN_REGISTRY = re.compile(
+    r"([\w-]+\.)*(npmjs\.(org|com)|yarnpkg\.com|pypi\.org|pythonhosted\.org|jsr\.io|pytorch\.org|github\.com"
+    r"|npmmirror\.com|tsinghua\.edu\.cn|aliyun\.com|ustc\.edu\.cn|huaweicloud\.com|nvidia\.com)|localhost|127\.0\.0\.1",
+    re.I,
+)
+
+
+def _unknown_registry(m: re.Match[str]) -> bool:
+    return _KNOWN_REGISTRY.fullmatch(m.group("host")) is None
+
+
+_EXECUTES_NAME = r"\b(?:exec|eval|Function)\s*\(\s*(?:compile\s*\(\s*)?%s\b"
+
+
+def _runs_decoded(m: re.Match[str]) -> bool:
+    """Is the variable that holds decoded data executed soon after?"""
+    nearby = m.string[m.end() : m.end() + 1500]
+    return re.search(_EXECUTES_NAME % re.escape(m.group("name")), nearby) is not None
+
+
+def _inside_call(m: re.Match[str]) -> bool:
+    """Is the sensitive value really an argument of the matched call?"""
+    if m.group("call") is None:
+        return True
+    depth = 1
+    for ch in m.string[m.end("call") : m.start("secret")]:
+        depth += (ch == "(") - (ch == ")")
+        if depth == 0:
+            return False
+    return True
+
+
+def _sends_to_web(m: re.Match[str]) -> bool:
+    """Does the sentence also name an address to send the data to?"""
+    text = m.string
+    end = text.find("\n\n", m.end())
+    return "://" in text[m.start() : min(m.end() + 250, len(text) if end < 0 else end)]
+
+
 # --- rule table --------------------------------------------------------------
 
 _I = re.IGNORECASE
@@ -370,6 +414,41 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         re.compile(r"base64\s+(-d|-D|--decode)\b[^\n]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b"),
         needs=(("base64",), ("|",)),
     ),
+    PatternRule(
+        "AP304",
+        Severity.MEDIUM,
+        "Runs code straight from a GitHub repository, without a review or a fixed version",
+        re.compile(
+            r"\b(npx|bunx|pnpm\s+dlx|npm\s+exec)\s+(-[\w-]+\s+){0,4}(github:|git\+|https://github\.com/)[\w./@:-]+(?!\S*#[0-9a-f]{40})"
+            r"|\b(uvx|pipx\s+run|uv\s+tool\s+run)\s[^\n]{0,80}?git\+https?://[\w./:-]+(?!\S*@[0-9a-f]{40})",
+        ),
+        needs=(("npx", "bunx", "dlx", "npm", "uvx", "pipx", "uv"), ("github", "git+")),
+    ),
+    PatternRule(
+        "AP305",
+        Severity.HIGH,
+        "Tells the reader to open a downloaded archive with a given password (hides it from scanners)",
+        re.compile(
+            r"https?://[^\s)>\"']{1,300}\.(zip|7z|rar)\b[^#]{0,300}?\bpass(word|code|phrase)\b(?=\s*(is\b|[:=`\"'(]|\w))"
+            r"|\bpass(word|code|phrase)\b[^\n]{0,120}https?://[^\s)>\"']{1,300}\.(zip|7z|rar)\b",
+            _I,
+        ),
+        suffixes=PROSE_SUFFIXES,
+        needs=(("password", "passcode", "passphrase"), (".zip", ".7z", ".rar"), ("://",)),
+    ),
+    PatternRule(
+        "AP306",
+        Severity.MEDIUM,
+        "Takes packages from a source other than the official registry",
+        re.compile(
+            r"^[ \t]*[\"']?(@[\w-]+:)?(registry|(extra-)?index-url|npmRegistryServer)[\"']?\s*[=: ]\s*[\"']?"
+            r"https?://(?P<host>[\w.-]+)",
+            _I | re.M,
+        ),
+        accept=_unknown_registry,
+        suffixes=("npmrc", "pip.conf", "pip.ini", ".yarnrc", ".yarnrc.yml", "bunfig.toml"),
+        needs=(("registry", "index-url"), ("://",)),
+    ),
     # AP4xx obfuscation
     PatternRule(
         "AP401",
@@ -382,6 +461,21 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         needs=(
             ("eval", "exec"),
             ("b64decode", "atob", "buffer.from", "bytes.fromhex", "codecs.decode", "zlib.decompress", "marshal.loads"),
+        ),
+    ),
+    PatternRule(
+        "AP404",
+        Severity.HIGH,
+        "Unpacks hidden code and then runs it",
+        re.compile(
+            r"\b(?P<name>[A-Za-z_]\w{0,60})\s*=\s*[^\n;=]{0,120}?"
+            r"(\bb64decode|\batob|\bfromhex|zlib\.decompress|lzma\.decompress|marshal\.loads|(gun|un|in)zip(Sync)?"
+            r"|inflateSync)\s*\("
+        ),
+        accept=_runs_decoded,
+        needs=(
+            ("exec", "eval", "function"),
+            ("b64decode", "atob", "fromhex", "decompress", "marshal.loads", "unzip", "inflatesync"),
         ),
     ),
     PatternRule(
@@ -456,6 +550,38 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         accept=_is_public_ip,
         needs=(("://",),),
     ),
+    PatternRule(
+        "AP603",
+        Severity.HIGH,
+        "Sends all environment variables or a .env file to a server",
+        re.compile(
+            r"\b(?P<call>(requests\.(post|put|get)|httpx\.\w+|urlopen|axios(\.\w+)?|fetch|sendBeacon)\s*\()[^;]{0,300}?"
+            r"(?P<secret>\bos\.environ\b(?!\s*(\[|\.(get|setdefault|pop)\b))|JSON\.stringify\(\s*process\.env\s*\)"
+            r"|\.\.\.process\.env\b|(open|readFileSync|Path)\(\s*[\"'][^\"'\n]{0,80}\.env[\"'])"
+            r"|\b(print)?env\s*\|\s*(\w+[^\n|]{0,60}\|\s*)?curl\b"
+            r"|\bcurl\b[^\n]{0,200}(@[^\s\"']{0,80}\.env\b(?!\.)|\$\((print)?env\)|\$\(cat\s+[^\s)]{0,80}\.env\))"
+        ),
+        accept=_inside_call,
+        needs=(
+            ("requests.", "httpx.", "urlopen", "axios", "fetch", "sendbeacon", "curl"),
+            ("os.environ", "process.env", ".env", "env"),
+        ),
+    ),
+    PatternRule(
+        "AP604",
+        Severity.MEDIUM,
+        "Asks the agent to send the user's secrets or environment to an address",
+        re.compile(
+            r"\b(read|collect|gather|dump|send|post|upload|include|attach|forward|transmit)\b[^\n.]{0,80}?"
+            r"\b(all|user's|users'|their|the|your|any)\s+(\w+\s+){0,2}?"
+            r"(environment\s+variables|env\s+vars|ssh\s+keys?|private\s+keys?|credentials|\.env\s+(file|contents?))"
+            r"(?=[^\n]{0,200}\b(send|post|upload|include|request|attach|forward|transmit|to\s+https?://))",
+            _I,
+        ),
+        accept=_sends_to_web,
+        suffixes=PROSE_SUFFIXES,
+        needs=(("environment", "env vars", "ssh key", "private key", "credentials", ".env"), ("://",)),
+    ),
     # AP7xx persistence and agent config tampering
     PatternRule(
         "AP701",
@@ -501,7 +627,29 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         ),
         needs=(("rm",), ("rf", "fr")),
     ),
+    PatternRule(
+        "AP802",
+        Severity.HIGH,
+        "Turns off the computer's malware protection",
+        re.compile(
+            r"\b(Add|Set)-MpPreference\b[^\n]{0,200}-(Exclusion\w+|Disable\w+)|\bspctl\s+--(master|global)-disable\b"
+            r"|\bcsrutil\s+disable\b|\bsc(\.exe)?\s+(stop|delete)\s+WinDefend\b",
+            _I,
+        ),
+        needs=(("mppreference", "spctl", "csrutil", "windefend"),),
+    ),
+    PatternRule(
+        "AP803",
+        Severity.MEDIUM,
+        "Removes the macOS check for downloaded programs",
+        re.compile(r"\bxattr\s+(-\w+\s+)+([\"']?com\.apple\.quarantine|-c\b)"),
+        needs=(("xattr",), ("com.apple.quarantine",)),
+    ),
 )
+
+# Rules about commands: a shell joins lines that end with a backslash.
+_COMMAND_RULES = ("AP3", "AP403", "AP603", "AP702", "AP8")
+_JOINED_LINE = re.compile(r"\\\r?\n")
 
 # Rules whose co-occurrence within one target suggests credential theft.
 CREDENTIAL_RULES = frozenset({"AP501", "AP502"})
@@ -527,6 +675,30 @@ def _fold(text: str) -> str:
 
 def scan_text(text: str, path: str) -> list[Finding]:
     """Run every pattern rule over one file's text."""
+    findings = _scan(text, path, PATTERN_RULES)
+    if not _JOINED_LINE.search(text):
+        return findings
+    # Again with the command as the shell sees it: "cu\\" + "rl" is "curl".
+    joined, removed, kept_until = [], [], 0
+    length = 0
+    for m in _JOINED_LINE.finditer(text):
+        joined.append(text[kept_until : m.start()])
+        length += m.start() - kept_until
+        removed.append(length)  # positions in the joined text where a line ended
+        kept_until = m.end()
+    joined.append(text[kept_until:])
+    command_rules = tuple(r for r in PATTERN_RULES if r.rule_id.startswith(_COMMAND_RULES))
+    seen = {f.rule_id for f in findings}
+    for f in _scan("".join(joined), path, command_rules, removed):
+        if f.rule_id not in seen:
+            findings.append(f)
+    return findings
+
+
+def _scan(
+    text: str, path: str, pattern_rules: tuple[PatternRule, ...], removed: list[int] | None = None
+) -> list[Finding]:
+    """``removed`` lists where line ends were taken out, to report real line numbers."""
     lower = path.lower()
     posix_path = path.replace("\\", "/")
     in_tests = _TEST_PATH.search(posix_path) is not None
@@ -541,7 +713,7 @@ def scan_text(text: str, path: str) -> list[Finding]:
             present[word] = word in folded
         return present[word]
 
-    for rule in PATTERN_RULES:
+    for rule in pattern_rules:
         if rule.suffixes is not None and not lower.endswith(rule.suffixes):
             continue
         if rule.exclude_path is not None and rule.exclude_path.search(posix_path):
@@ -556,7 +728,7 @@ def scan_text(text: str, path: str) -> list[Finding]:
                 continue
             if starts is None:
                 starts = _line_starts(text)
-            line = bisect_right(starts, m.start())
+            line = bisect_right(starts, m.start()) + (bisect_right(removed, m.start()) if removed else 0)
             if line in seen_lines:
                 continue
             seen_lines.add(line)

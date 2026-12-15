@@ -89,7 +89,7 @@ def _scan_worker(args: list[str]) -> None:
     files, walk_findings = walk_files(Path(args[0]), max_files=None)
     say({"total": len(files), "findings": [f.to_dict() for f in walk_findings]})
     for path, rel in sorted(files, key=lambda item: priority(item[1])):
-        say({"findings": [f.to_dict() for f in scan_file(path, rel, FULL_FILE_BYTES)]})
+        say({"findings": [f.to_dict() for f in scan_file(path, rel, FULL_FILE_BYTES, shipped=True)]})
 
 
 def timed_scan(target: str, seconds: float) -> TimedScan:

@@ -16,6 +16,18 @@ All notable changes to this project are documented here. The format follows
   before use. Files that a repository leaves out of its GitHub archive are
   found and read too.
 - `check` shows who made a repository.
+- Files that are not plain text are no longer skipped in silence. Archives and
+  office documents are opened in memory and their contents checked; compiled
+  Python, password-protected archives and files hidden in a `.git` folder are
+  reported (`AP908`-`AP910`).
+- New rules for attacks described in public reports: code run straight from a
+  GitHub repository (`AP304`), downloads with a password that hides them from
+  scanners (`AP305`), packages from an unknown registry (`AP306`), code that is
+  unpacked and then run (`AP404`), sending all environment variables or a
+  `.env` file away (`AP603`, `AP604`), and turning off malware protection
+  (`AP802`, `AP803`).
+- Commands split over several lines with a backslash are checked as one.
+- `gh skill install` and `npx github:owner/repo` are checked before they run.
 - `scan` lists what runs, or is allowed to run, without asking you: plugin
   hooks, MCP and language servers, monitors, commands inside skills,
   `allowed-tools`, project settings, install scripts, and VS Code and dev
@@ -51,6 +63,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- After an update of this tool, skills and plugins that were already installed
+  are checked again with the new rules. Before, this only happened when their
+  files changed.
 - `npx skills add` was not recognized when the source named a skill, folder or
   branch, such as `owner/repo@skill` or `owner/repo/folder`.
 - A file with many unclosed HTML comments could slow a scan down enough for the

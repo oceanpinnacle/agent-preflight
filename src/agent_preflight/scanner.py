@@ -26,6 +26,7 @@ from typing import Callable
 from agent_preflight import rules
 from agent_preflight.autorun import MAX_CONFIG_BYTES, find_autoruns
 from agent_preflight.models import Finding, Report, Severity
+from agent_preflight.opaque import MAX_ARCHIVE_BYTES, READ_WHOLE, check_binary, is_binary
 
 # Limits for the session-start audit, which must stay quick. A scan of one
 # target reads every file, up to a size no instruction or script ever has.
@@ -36,18 +37,6 @@ FULL_FILE_BYTES = 64 * 1024 * 1024
 CHUNK = 1024 * 1024
 OVERLAP = 8192
 SKIP_DIRS = frozenset({".git"})
-
-# Magic numbers of native executables: Windows PE, ELF, Mach-O (32/64, fat).
-_EXECUTABLE_MAGIC = (
-    b"MZ",
-    b"\x7fELF",
-    b"\xfe\xed\xfa\xce",
-    b"\xfe\xed\xfa\xcf",
-    b"\xce\xfa\xed\xfe",
-    b"\xcf\xfa\xed\xfe",
-    b"\xca\xfe\xba\xbe",
-)
-
 
 def _is_link(path: Path) -> bool:
     is_junction = getattr(path, "is_junction", None)  # Windows junctions, Python 3.12+
@@ -82,25 +71,29 @@ def _size(count: int) -> str:
     return f"{count // (1024 * 1024)} MB"
 
 
-def scan_file(path: Path, rel: str, max_bytes: int = MAX_FILE_BYTES) -> list[Finding]:
+def scan_file(path: Path, rel: str, max_bytes: int = MAX_FILE_BYTES, *, shipped: bool = False) -> list[Finding]:
     """Apply the static rules to one file. ``rel`` is the name used in findings."""
     try:
         with path.open("rb") as fh:
             data = fh.read(8192)
-            if b"\x00" not in data:  # only text is read to the end
+            if not is_binary(data):
                 data += fh.read(max_bytes + 1 - len(data))
+            elif data.startswith(READ_WHOLE) or data[257:262] == b"ustar":
+                data += fh.read(MAX_ARCHIVE_BYTES + 1 - len(data))
     except OSError:
         return [Finding("AP904", Severity.INFO, "File could not be read", rel)]
-    return scan_bytes(data, rel, max_bytes)
+    return scan_bytes(data, rel, max_bytes, shipped=shipped)
 
 
-def scan_bytes(data: bytes, rel: str, max_bytes: int = MAX_FILE_BYTES) -> list[Finding]:
+def scan_bytes(
+    data: bytes, rel: str, max_bytes: int = MAX_FILE_BYTES, *, shipped: bool = False, nested: bool = False
+) -> list[Finding]:
     """``scan_file`` for content that is already in memory."""
-    if b"\x00" in data[:8192]:  # binary: only native executables are reported
-        if data.startswith(_EXECUTABLE_MAGIC):
-            message = "Bundled native executable (cannot be reviewed as text)"
-            return [Finding("AP901", Severity.MEDIUM, message, rel)]
-        return []
+    if is_binary(data):
+        def scan_member(content: bytes, name: str) -> list[Finding]:
+            return scan_bytes(content, name, max_bytes, shipped=True, nested=True)
+
+        return check_binary(data, rel, scan_member, nested=nested, shipped=shipped)
 
     findings: list[Finding] = []
     if len(data) > max_bytes:
@@ -136,6 +129,29 @@ def _scan_long_text(text: str, rel: str) -> list[Finding]:
         start = following
 
 
+# What git itself, its large-file extension and common tools keep in ".git".
+_GIT_FILES = re.compile(
+    r"[A-Z_]+(\.lock)?|config(\.worktree|\.lock)?|description|index(\.lock)?|packed-refs|shallow|gitk\.cache|\.DS_Store"
+    r"|fsmonitor--daemon\.ipc|sourcetreeconfig(\.json)?|\.?COMMIT_EDITMSG\.sw.|claude-code-sparse-paths\.json|\.graphite[\w.-]*"
+)
+
+
+def _is_git_data(folder: Path) -> bool:
+    """A folder that is only called ".git" is scanned like any other."""
+    return not _is_link(folder) and (folder / "HEAD").is_file() and (folder / "objects").is_dir()
+
+
+def _hidden_in_git(folder: Path, rel: str) -> list[Finding]:
+    """Files that git did not put there: a place scanners usually skip."""
+    try:
+        names = sorted(entry.name for entry in os.scandir(folder) if entry.is_file(follow_symlinks=False))
+    except OSError:
+        return []
+    message = "File hidden in the .git folder that git did not create"
+    unknown = [name for name in names if not _GIT_FILES.fullmatch(name)]
+    return [Finding("AP910", Severity.MEDIUM, message, f"{rel}/{name}") for name in unknown[:5]]
+
+
 def walk_files(root: Path, max_files: int | None = MAX_FILES) -> tuple[list[tuple[Path, str]], list[Finding]]:
     """List the regular files under ``root`` without following links.
 
@@ -151,7 +167,8 @@ def walk_files(root: Path, max_files: int | None = MAX_FILES) -> tuple[list[tupl
         kept_dirs = []
         for name in sorted(dirnames):
             sub = current / name
-            if name in SKIP_DIRS:
+            if name in SKIP_DIRS and _is_git_data(sub):
+                findings.extend(_hidden_in_git(sub, sub.relative_to(root).as_posix()))
                 continue
             if _is_link(sub):
                 if _link_escapes(sub, root_resolved):

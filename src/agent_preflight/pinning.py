@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from agent_preflight import rules
-from agent_preflight.models import Finding, Report
+from agent_preflight.models import Finding, Report, Severity
 from agent_preflight.scanner import scan_file, walk_files
 
 STORE_VERSION = 1
@@ -39,12 +39,13 @@ _PLUGIN_MANIFESTS = (".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
 NEW = "new"
 CHANGED = "changed"
 UNCHANGED = "unchanged"
+RECHECKED = "rechecked"  # same files, but a newer version of this tool finds more
 
 
 @dataclass
 class UnitResult:
     path: str
-    status: str  # NEW, CHANGED or UNCHANGED
+    status: str  # NEW, CHANGED, UNCHANGED or RECHECKED
     changed_files: list[str] = field(default_factory=list)
     report: Report = field(default_factory=lambda: Report(target=""))
 
@@ -191,14 +192,21 @@ def audit_unit(unit: Path, store: PinStore) -> UnitResult:
         to_scan = {rel for rel, h in hashes.items() if old_hashes.get(rel) != h}
         removed = set(old_hashes) - set(hashes)
         status = CHANGED if to_scan or removed else UNCHANGED
-        kept = [
-            f
-            for f in (Finding.from_dict(d) for d in pin.get("findings", []))
-            if f is not None and f.file in hashes and f.file not in to_scan
-        ]
+        known = [f for f in (Finding.from_dict(d) for d in pin.get("findings", [])) if f is not None]
+        if pin.get("rules", 1) == rules.RULES_VERSION:
+            kept = [f for f in known if f.file in hashes and f.file not in to_scan]
+        else:
+            kept = []
 
+    changed = sorted(to_scan) if status == CHANGED else []
+    if pin is not None and pin.get("rules", 1) != rules.RULES_VERSION:
+        to_scan = set(hashes)
     fresh = [f for path, rel in files if rel in to_scan for f in scan_file(path, rel)]
     file_findings = kept + fresh
+    if status == UNCHANGED:
+        before = {(f.rule_id, f.file) for f in known}
+        if any(f.severity >= Severity.MEDIUM and (f.rule_id, f.file) not in before for f in fresh):
+            status = RECHECKED
 
     report = Report(target=str(unit))
     report.extend(walk_findings)
@@ -207,11 +215,12 @@ def audit_unit(unit: Path, store: PinStore) -> UnitResult:
 
     store.units[key] = {
         "files": hashes,
+        "rules": rules.RULES_VERSION,
         "findings": [f.to_dict() for f in file_findings],
         "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     store.too_slow.discard(key)
-    return UnitResult(str(unit), status, sorted(to_scan) if status == CHANGED else [], report)
+    return UnitResult(str(unit), status, changed, report)
 
 
 def _self_root() -> Path | None:
