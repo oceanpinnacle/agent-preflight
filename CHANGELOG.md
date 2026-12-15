@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Before Claude clones or installs a GitHub repository, the hook now reads it
+  in memory and shows who made it, what it runs by itself and whether its
+  files have risk signals. Nothing is written to disk. A skill or package with
+  high-severity signals, or one that could not be read in full, needs your
+  confirmation; clones are only described, because they are scanned again
+  before use. Files that a repository leaves out of its GitHub archive are
+  found and read too.
+- `check` shows who made a repository.
 - `scan` lists what runs, or is allowed to run, without asking you: plugin
   hooks, MCP and language servers, monitors, commands inside skills,
   `allowed-tools`, project settings, install scripts, and VS Code and dev
@@ -43,6 +51,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `npx skills add` was not recognized when the source named a skill, folder or
+  branch, such as `owner/repo@skill` or `owner/repo/folder`.
 - A file with many unclosed HTML comments could slow a scan down enough for the
   hook to time out.
 

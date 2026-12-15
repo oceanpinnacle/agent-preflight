@@ -137,3 +137,35 @@ def test_powershell_call_operator_and_windows_program_path():
 def test_powershell_directory_changes_are_followed(prefix):
     found = find_install_targets(f"{prefix}; git clone https://github.com/a/b", CWD, POWERSHELL)
     assert found[0].destination == os.path.join(CWD, "sub", "b")
+
+
+@pytest.mark.parametrize(
+    "source, ref, subpath, skills",
+    [
+        ("acme/tool", None, None, ()),
+        ("github:acme/tool", None, None, ()),
+        ("acme/tool@pdf", None, None, ("pdf",)),
+        ("acme/tool@v1.2.3", "v1.2.3", None, ()),
+        ("acme/tool/skills/pdf", None, "skills/pdf", ()),
+        ("acme/tool#dev", "dev", None, ()),
+        ("acme/tool#dev@pdf", "dev", None, ("pdf",)),
+        ("https://github.com/acme/tool/tree/main/skills/pdf", "main", "skills/pdf", ()),
+        ("git@github.com:acme/tool.git", None, None, ()),
+        ("acme/tool --skill a b --agent claude-code -y", None, None, ("a", "b")),
+        ("--skill a acme/tool", None, None, ("a",)),
+        ("-a claude-code acme/tool --skill=a", None, None, ("a",)),
+    ],
+)
+def test_every_skills_source_format_is_recognized(source, ref, subpath, skills):
+    (t,) = find_install_targets(f"npx -y skills add {source}")
+    assert (t.repo.full_name, t.ref, t.subpath, t.skills) == ("acme/tool", ref, subpath, skills)
+
+
+@pytest.mark.parametrize("source", ["./my/skill", "https://gitlab.com/acme/tool", "../x", "", "--list"])
+def test_other_skills_sources_are_left_alone(source):
+    assert find_install_targets(f"npx skills add {source}") == []
+
+
+def test_branch_of_a_clone():
+    (t,) = find_install_targets("git clone -b dev https://github.com/acme/tool x", "/w")
+    assert t.ref == "dev" and t.destination.endswith("x")

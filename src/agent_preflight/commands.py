@@ -54,6 +54,11 @@ class InstallTarget:
     kind: str  # "git-clone", "skills-add", "plugin-marketplace", "package"
     # Directory the code will land in, when it can be determined (git clone).
     destination: str | None = None
+    # Branch, tag or commit; None for the default branch.
+    ref: str | None = None
+    # For skills: the folder and the skill names that were asked for.
+    subpath: str | None = None
+    skills: tuple[str, ...] = ()
 
 
 def _split_words(fragment: str, shell: str) -> list[str]:
@@ -114,6 +119,7 @@ def _git_clone(argv: list[str], cwd: str | None) -> InstallTarget | None:
         return None
 
     positional: list[str] = []
+    ref: str | None = None
     j = i + 1
     while j < len(argv):
         arg = argv[j]
@@ -121,6 +127,10 @@ def _git_clone(argv: list[str], cwd: str | None) -> InstallTarget | None:
             positional.extend(argv[j + 1 :])
             break
         if arg.startswith("-"):
+            if arg in ("-b", "--branch") and j + 1 < len(argv):
+                ref = argv[j + 1]
+            elif arg.startswith("--branch="):
+                ref = arg.partition("=")[2]
             j += 2 if arg in _GIT_CLONE_VALUE_OPTS else 1
             continue
         positional.append(arg)
@@ -136,7 +146,7 @@ def _git_clone(argv: list[str], cwd: str | None) -> InstallTarget | None:
     if git_dir:
         base = os.path.join(base, git_dir) if base else git_dir
     destination = os.path.normpath(os.path.join(base, dest)) if base else None
-    return InstallTarget(repo, "git-clone", destination)
+    return InstallTarget(repo, "git-clone", destination, ref or None)
 
 
 def _gh_repo_clone(argv: list[str], cwd: str | None) -> InstallTarget | None:
@@ -163,9 +173,65 @@ def _skills_add(argv: list[str]) -> InstallTarget | None:
     for i, arg in enumerate(argv):
         base = arg.split("@", 1)[0] if not arg.startswith("@") else arg
         if base == "skills" and i + 1 < len(argv) and argv[i + 1] in ("add", "install", "i"):
-            repo = _first_repo_after(argv, i + 2)
-            return InstallTarget(repo, "skills-add") if repo else None
+            return _skills_source(argv[i + 2 :])
     return None
+
+
+_SKILL_OPTS = frozenset({"-s", "--skill"})
+_SKILLS_LIST_OPTS = _SKILL_OPTS | {"-a", "--agent"}  # these take one or more values
+_VERSION = re.compile(r"v?\d+\.\d+(\.\d+)?([-+][\w.-]+)?|[0-9a-f]{40}")
+
+
+def _skills_source(args: list[str]) -> InstallTarget | None:
+    """Parse ``<source> [--skill a b] [--agent x]`` like the skills installer does.
+
+    Sources: ``owner/repo``, ``owner/repo/folder``, ``owner/repo@skill``,
+    ``owner/repo#branch@skill``, ``github:owner/repo`` and GitHub URLs.
+    """
+    source: str | None = None
+    skills: list[str] = []
+    option: str | None = None
+    for arg in args:
+        if arg.startswith("-"):
+            name, has_value, value = arg.partition("=")
+            option = name if name in _SKILLS_LIST_OPTS and not has_value else None
+            if has_value and name in _SKILL_OPTS:
+                skills.append(value)
+        elif option in _SKILL_OPTS:
+            # "--skill x owner/repo" names the source last.
+            if source is None and skills and _skills_spec(arg):
+                source, option = arg, None
+            else:
+                skills.append(arg)
+        elif option is not None and (source is not None or "/" not in arg):
+            continue
+        elif source is None:
+            source = arg
+    spec = _skills_spec(source) if source else None
+    if spec is None:
+        return None
+    repo, ref, subpath, skill = spec
+    return InstallTarget(repo, "skills-add", None, ref, subpath, tuple(skills + ([skill] if skill else [])))
+
+
+def _skills_spec(source: str) -> tuple[RepoRef, str | None, str | None, str | None] | None:
+    """(repository, ref, folder, skill) of one ``skills add`` source."""
+    source, _, fragment = source.partition("#")
+    ref, _, skill = fragment.partition("@")
+    source = re.sub(r"^github:", "", source, flags=re.I)
+    tree = re.match(r"(?i)^((?:https?://)?(?:www\.)?github\.com/[^/]+/[^/]+)/(?:tree|blob)/([^/?]+)(?:/([^?]+))?", source)
+    short = re.match(r"^([\w.-]+/[\w.-]+)(?:@(.+)|/(.+?))?/?$", source)
+    subpath: str | None = None
+    if tree:
+        source, ref, subpath = tree.group(1), ref or tree.group(2), tree.group(3)
+    elif short and not source.lower().startswith(("github.com/", "www.github.com/")):
+        source, subpath = short.group(1), short.group(3)
+        if short.group(2) and _VERSION.fullmatch(short.group(2)):
+            ref = ref or short.group(2)
+        else:
+            skill = skill or short.group(2) or ""
+    repo = parse_repo(source)
+    return (repo, ref or None, subpath, skill or None) if repo else None
 
 
 def _claude_plugin(argv: list[str]) -> InstallTarget | None:
@@ -236,6 +302,6 @@ def find_install_targets(command: str, cwd: str | None = None, shell: str = BASH
             found = [t] if t else _package_install(program, argv)
 
         for t in found:
-            if all(t.repo != existing.repo or t.kind != existing.kind for existing in targets):
+            if t not in targets:
                 targets.append(t)
     return targets

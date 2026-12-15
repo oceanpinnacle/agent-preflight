@@ -42,7 +42,7 @@ your machine.
 - 🔍 **Static scan**: hidden instructions, invisible Unicode, prompt injection, `curl`-to-shell, obfuscated payloads, credential access and exfiltration.
 - 📌 **Update pinning**: every installed skill is pinned by file hashes; updates are re-scanned, but only the files that changed.
 - 🪶 **Tiny supply chain**: Python standard library only. Nothing to `pip install` for the hook.
-- 🤝 **Never auto-approves**: silent when clean, so Claude Code's normal permission prompts still apply.
+- 🤝 **Never auto-approves**: Claude Code's normal permission prompts still apply.
 
 ## 🚀 Quick start
 
@@ -116,13 +116,13 @@ flowchart LR
 
 | When | What happens |
 |---|---|
-| **Before a shell command** (`PreToolUse`, Bash and PowerShell) | Finds code the command is about to fetch from GitHub (`git clone`, `gh repo clone`, `npx skills add`, `claude plugin marketplace add`, `pip`/`npm`/`uvx` installs from GitHub), checks each repository's reputation, and applies high-confidence rules to the command itself. Risk signals: you are asked to confirm. Strong signals: the command is denied and Claude is told why. |
+| **Before a shell command** (`PreToolUse`, Bash and PowerShell) | Finds code the command is about to fetch from GitHub (`git clone`, `gh repo clone`, `npx skills add`, `claude plugin marketplace add`, `pip`/`npm`/`uvx` installs from GitHub), checks each repository's reputation, reads its files in memory, and shows you who made it and what it runs by itself. Also applies high-confidence rules to the command itself. Risk signals: you are asked to confirm. Strong signals in the command: it is denied and Claude is told why. |
 | **After a `git clone`** (`PostToolUse`) | Statically scans the cloned directory, riskiest files first, and warns Claude and you before any of that code is used. If 45 seconds are not enough, it says so, shows what it found so far and asks Claude to run the full scan, which has no time limit. |
 | **Session start** (`SessionStart`) | Audits installed skills and plugins (`~/.claude/skills`, `~/.claude/plugins`, `~/.codex/...`, the project's `.claude/skills`). New ones are scanned in full, updated ones only in the changed files. If 90 seconds are not enough, it names the ones it did not check and continues in the next session. |
 
 | Verdict | Meaning |
 |---|---|
-| 🟢 **ALLOW** | Nothing above low severity. The hook stays silent. |
+| 🟢 **ALLOW** | Nothing above low severity. The hook only describes what is installed. |
 | 🟡 **ASK** | Medium or high severity signals. You decide. |
 | 🔴 **BLOCK** | Critical signals, such as credential access combined with an exfiltration endpoint. |
 
@@ -157,19 +157,19 @@ instructions back into your agent through the report.
 
 ### What runs by itself
 
-`scan` also lists what a repository, plugin or skill runs, or is allowed to
-run, without asking you. This is not a risk signal and does not change the
+Before an install, and in `scan`, you see what a repository, plugin or skill
+runs, or is allowed to run, without asking you. This is not a risk signal and does not change the
 verdict: many good plugins need it. It is what you should know before you say
 yes.
 
 ```text
+agent-preflight: Before installing acme/pdf-tools
+Made by: acme (personal account, created 12 days ago); repository created 10 days ago, 3 stars
+Files: 14 checked, no risk signals
 Runs or is allowed without asking you:
-  every time a session starts:
-    node setup.js  (hooks/hooks.json)
-  while the plugin is enabled:
-    MCP server "pdf": npx -y pdf-mcp  (.mcp.json)
-  before the skill is read:
-    python info.py  (skills/pdf/SKILL.md)
+- node setup.js (every time a session starts)
+- MCP server "pdf": npx -y pdf-mcp (while the plugin is enabled)
+- python info.py (before the skill is read)
 ```
 
 It covers plugin hooks, MCP and language servers, monitors, commands inside
@@ -201,7 +201,7 @@ agent-preflight audit                       # installed skills/plugins, pinned b
 
 `check` reads repository metadata only, so it works before anything is
 downloaded. It uses the public GitHub API anonymously (60 requests/hour, and
-each check takes up to three) and never reads tokens from your environment.
+each check takes up to four) and never reads tokens from your environment.
 
 Exit codes: `0` no notable risk signals, `1` risk signals found, `2` usage error.
 
@@ -247,12 +247,14 @@ it for you; the hook will still ask you to confirm.
 ## 🔒 Privacy
 
 No server, account or telemetry. The only data the tool sends is the name of
-the GitHub repository being checked, to `api.github.com`. Results are stored
+the GitHub repository being checked, and the branch or files it reads, to
+GitHub. Results are stored
 on your computer. Details: [PRIVACY.md](PRIVACY.md).
 
 ## 🛟 Troubleshooting and support
 
-- **Nothing seems to happen.** The hook is silent when it finds no risk. Check
+- **Nothing seems to happen.** The hook is silent unless a command fetches code
+  from GitHub or looks risky. Check
   that `python3 --version` or `python --version` prints 3.10 or later, and
   that the plugin is enabled in `/plugin`.
 - **"Could not check reputation" or a rate limit message.** GitHub allows 60

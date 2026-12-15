@@ -57,7 +57,7 @@ def pre(command, cwd="/work"):
 
 
 def decision(output):
-    return output["hookSpecificOutput"]["permissionDecision"] if output else None
+    return output["hookSpecificOutput"]["permissionDecision"] if output and "hookSpecificOutput" in output else None
 
 
 # --- PreToolUse ---------------------------------------------------------------
@@ -67,9 +67,10 @@ def test_harmless_command_is_silent():
     assert hook.handle(pre("ls -la"), client=FakeClient()) is None
 
 
-def test_trusted_clone_is_silent_and_never_auto_approved():
+def test_trusted_clone_is_described_and_never_auto_approved():
     client = FakeClient({"acme/tool": repo("acme/tool")})
-    assert hook.handle(pre("git clone https://github.com/acme/tool"), client=client) is None
+    out = hook.handle(pre("git clone https://github.com/acme/tool"), client=client)
+    assert decision(out) is None and "Made by: acme (personal account" in out["systemMessage"]
     assert client.calls == 3
 
 
@@ -107,7 +108,7 @@ def test_agent_writing_claude_md_is_not_flagged():
 
 def test_github_failure_fails_open():
     client = FakeClient(error=GitHubError("could not reach GitHub API (URLError)"))
-    assert hook.handle(pre("git clone https://github.com/acme/tool"), client=client) is None
+    assert decision(hook.handle(pre("git clone https://github.com/acme/tool"), client=client)) is None
 
 
 def test_offline_mode_skips_network(monkeypatch):

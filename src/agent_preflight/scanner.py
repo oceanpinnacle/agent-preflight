@@ -87,14 +87,20 @@ def scan_file(path: Path, rel: str, max_bytes: int = MAX_FILE_BYTES) -> list[Fin
     try:
         with path.open("rb") as fh:
             data = fh.read(8192)
-            if b"\x00" in data:  # binary: only native executables are reported
-                if data.startswith(_EXECUTABLE_MAGIC):
-                    message = "Bundled native executable (cannot be reviewed as text)"
-                    return [Finding("AP901", Severity.MEDIUM, message, rel)]
-                return []
-            data += fh.read(max_bytes + 1 - len(data))
+            if b"\x00" not in data:  # only text is read to the end
+                data += fh.read(max_bytes + 1 - len(data))
     except OSError:
         return [Finding("AP904", Severity.INFO, "File could not be read", rel)]
+    return scan_bytes(data, rel, max_bytes)
+
+
+def scan_bytes(data: bytes, rel: str, max_bytes: int = MAX_FILE_BYTES) -> list[Finding]:
+    """``scan_file`` for content that is already in memory."""
+    if b"\x00" in data[:8192]:  # binary: only native executables are reported
+        if data.startswith(_EXECUTABLE_MAGIC):
+            message = "Bundled native executable (cannot be reviewed as text)"
+            return [Finding("AP901", Severity.MEDIUM, message, rel)]
+        return []
 
     findings: list[Finding] = []
     if len(data) > max_bytes:

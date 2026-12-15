@@ -59,7 +59,7 @@ def pre(command):
 
 
 def decision(out):
-    return out["hookSpecificOutput"]["permissionDecision"] if out else None
+    return out["hookSpecificOutput"]["permissionDecision"] if out and "hookSpecificOutput" in out else None
 
 
 # --- storage ------------------------------------------------------------------
@@ -205,7 +205,7 @@ def test_hook_respects_trusted_repo():
     ignore = IgnoreList.load()
     ignore.add_repo("me/new-tool")
     ignore.save()
-    assert hook.handle(pre("git clone https://github.com/me/new-tool"), client=client) is None
+    assert decision(hook.handle(pre("git clone https://github.com/me/new-tool"), client=client)) is None
 
 
 def test_hook_respects_trusted_installer_url():

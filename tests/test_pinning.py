@@ -248,7 +248,7 @@ def test_slow_unit_is_reported_and_does_not_stop_the_others(isolated, tmp_path, 
 def test_unit_started_late_is_tried_again(tmp_path, store, monkeypatch):
     unit = str(make_skill(tmp_path / "skills", "late").resolve())
     lines = [{"units": [unit]}, {"start": unit, "at": 60.0}]
-    monkeypatch.setattr(timed, "_run", lambda *args: (lines, False))
+    monkeypatch.setattr(timed, "run_limited", lambda *args: (lines, False))
     audited = timed.timed_audit([tmp_path / "skills"], store, 90)
     assert audited.waiting == [unit] and audited.too_slow == [] and store.too_slow == set()
 
@@ -274,7 +274,7 @@ def test_broken_unit_does_not_hide_the_rest(isolated, store, monkeypatch, capsys
     monkeypatch.setattr(timed, "audit_unit", audit_unit)
     timed._audit_worker([str(store.path), str(isolated)])
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    monkeypatch.setattr(timed, "_run", lambda *args: (lines, True))
+    monkeypatch.setattr(timed, "run_limited", lambda *args: (lines, True))
     audited = timed.timed_audit([isolated], store, 90)
     assert [r.path for r in audited.results] == [str(good.resolve())]
     assert audited.waiting == [str(broken.resolve())]

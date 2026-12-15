@@ -123,7 +123,7 @@ def test_rate_limit_pauses_github_calls():
     healthy = CountingClient()
     out = hook.handle(clone("a/two"), client=healthy)
     assert healthy.calls == 0
-    assert out is None  # only an INFO note: the command goes through the normal permission flow
+    assert "hookSpecificOutput" not in out  # the command goes through the normal permission flow
 
 
 def test_unreachable_github_pauses_briefly():

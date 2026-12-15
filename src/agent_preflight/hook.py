@@ -4,9 +4,11 @@ PreToolUse (Bash, PowerShell):
     Before a command runs, look for code it is about to fetch from GitHub and
     check the repository's reputation; also apply the high-confidence static
     rules to the command line itself. Risky commands get an "ask" (the user
-    confirms) or a "deny" (Claude is told why). Commands with no risk signals
-    produce no output, so Claude Code's normal permission flow is unchanged:
-    this hook never auto-approves anything.
+    confirms) or a "deny" (Claude is told why). For every repository about to
+    be installed, its files are read in memory and the user is shown who made
+    it and what it runs by itself. Without risk signals this is only a message:
+    Claude Code's normal permission flow is unchanged, and this hook never
+    auto-approves anything.
 
 PostToolUse (Bash, PowerShell):
     After a ``git clone`` finished, statically scan the cloned directory and
@@ -46,6 +48,8 @@ from agent_preflight.commands import BASH, POWERSHELL, find_install_targets
 from agent_preflight.github import Client, GitHubClient, GitHubError, RepoRef
 from agent_preflight.ignore import IgnoreList, touches_ignore_list, unit_key
 from agent_preflight.models import Finding, Report, Severity, Verdict
+from agent_preflight.peek import timed_peek
+from agent_preflight.render import brief_autoruns, describe_maker
 from agent_preflight.reputation import check_repo, typosquat_target
 from agent_preflight.rules import scan_text
 from agent_preflight.pinning import CHANGED, NEW, PinStore, UnitResult, default_roots, default_store_path
@@ -56,6 +60,10 @@ MAX_FINDINGS_IN_MESSAGE = 8
 HOOK_HTTP_TIMEOUT = 5
 # hooks.json gives PostToolUse 60 seconds; stop early enough to still report.
 CLONE_SCAN_SECONDS = 45
+# Reading a repository before it is installed; PreToolUse has 60 seconds, and the
+# reputation lookups before this can take up to 25.
+PEEK_SECONDS = 20
+MAX_CARDS = 3
 # The same for SessionStart, which has 120 seconds.
 AUDIT_SECONDS = 90
 MAX_UNITS_IN_MESSAGE = 5
@@ -108,12 +116,12 @@ def assess_command(
         if f.rule_id in COMMAND_RULES:
             report.add(replace(f, line=None))
 
-    for target in find_install_targets(command, cwd, shell):
-        name = target.repo.full_name
-        found = _reputation(target.repo, client, cache)
+    for repo in dict.fromkeys(target.repo for target in find_install_targets(command, cwd, shell)):
+        name = repo.full_name
+        found = _reputation(repo, client, cache)
 
         # Name imitation needs no network, so check it even when GitHub is unreachable.
-        imitated = typosquat_target(target.repo)
+        imitated = typosquat_target(repo)
         if imitated and not any(f.rule_id == "RP108" for f in found):
             found.append(
                 Finding("RP108", Severity.HIGH, f"Name closely imitates the well-known repository {imitated}", name)
@@ -137,7 +145,8 @@ def _reputation(repo: RepoRef, client: Client | None, cache: ReputationCache | N
     if paused:
         return [Finding("HK001", Severity.INFO, f"Reputation check skipped for now: {paused}", name)]
     try:
-        findings = [replace(f, file=name) for f in check_repo(repo, client).findings]
+        checked = check_repo(repo, client)
+        findings = [replace(f, file=name) for f in checked.findings]
     except GitHubError as exc:
         if cache is not None:
             if exc.rate_limited:
@@ -146,8 +155,48 @@ def _reputation(repo: RepoRef, client: Client | None, cache: ReputationCache | N
                 cache.pause("GitHub API unreachable", seconds=UNREACHABLE_BACKOFF_SECONDS)
         return [Finding("HK001", Severity.INFO, f"Could not check reputation: {exc}", name)]
     if cache is not None:
-        cache.put(name, findings)
+        cache.put(name, findings, maker=checked.maker)
     return findings
+
+
+def _look_before_installing(
+    command: str, cwd: str | None, shell: str, cache: ReputationCache
+) -> tuple[list[str], bool]:
+    """Describe what a command is about to install, and whether to ask about it.
+
+    Nothing is denied here: files that mention dangerous commands are often
+    documentation or tests, so the user decides. Clones are only described,
+    because their files are scanned again, in full, before they are used.
+    """
+    cards: list[str] = []
+    look_closer = False
+    deadline = time.monotonic() + PEEK_SECONDS
+    for target in find_install_targets(command, cwd, shell)[:MAX_CARDS]:
+        peek = timed_peek(target, deadline - time.monotonic(), use_api=cache.paused() is None)
+        signals = [f for f in peek.report.findings if f.severity >= Severity.MEDIUM]
+        lines = [f"Before installing {target.repo.full_name}"]
+        maker = cache.maker(target.repo.full_name)
+        if maker:
+            lines.append(f"Made by: {describe_maker(maker)}")
+
+        installs_now = target.kind in ("skills-add", "package")
+        if peek.problem:
+            lines.append(f"Files: not checked, {peek.problem}")
+        else:
+            files = f"{peek.read:,}" if peek.read >= peek.total else f"only {peek.read:,} of {peek.total:,}"
+            checked = f"Files: {files} checked, {len(signals) or 'no'} risk signal{'' if len(signals) == 1 else 's'}"
+            if not peek.certain:
+                checked += "; GitHub's full file list was not available, so some may be missing"
+            lines.append(checked)
+            if signals and installs_now:
+                lines.append(_format_findings(Report(target="", findings=signals)))
+            elif signals:
+                lines.append("The list follows when the clone is scanned.")
+            lines.extend(brief_autoruns(peek.report.autoruns))
+            if installs_now and (peek.read < peek.total or any(f.severity >= Severity.HIGH for f in signals)):
+                look_closer = True
+        cards.append("\n".join(lines))
+    return cards, look_closer
 
 
 def pre_tool_use(
@@ -173,8 +222,15 @@ def pre_tool_use(
     except OSError:
         pass  # a cache that cannot be written only costs speed
     verdict = report.verdict
+    cards: list[str] = []
+    if client is not None and verdict is not Verdict.BLOCK:
+        cards, look_closer = _look_before_installing(command, event.get("cwd"), shell, cache)
+        if look_closer:
+            verdict = Verdict.ASK
+    shown = "\n\n".join(cards)
     if verdict is Verdict.ALLOW:
-        return None  # stay silent: never auto-approve
+        # Never auto-approve: without a decision Claude Code asks as it always does.
+        return {"systemMessage": f"agent-preflight: {shown}"} if shown else None
 
     details = _format_findings(report)
     if verdict is Verdict.BLOCK:
@@ -186,8 +242,12 @@ def pre_tool_use(
         )
     else:
         decision = "ask"
-        reason = f"agent-preflight found risk signals in this command:\n{details}"
-        if not any(f.rule_id == "HK003" for f in report.findings):
+        reason = "agent-preflight: look at this before you install it"
+        if report.verdict is Verdict.ASK:
+            reason = f"agent-preflight found risk signals in this command:\n{details}"
+        if shown:
+            reason += f"\n\n{shown}"
+        if report.findings and not any(f.rule_id == "HK003" for f in report.findings):
             reason += f"\n{IGNORE_HINT}"
 
     output: dict[str, Any] = {

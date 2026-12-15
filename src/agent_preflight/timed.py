@@ -34,7 +34,7 @@ _START_WORKER = (
 )
 
 
-def _say(line: dict[str, Any]) -> None:
+def say(line: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(line) + "\n")
     sys.stdout.flush()
 
@@ -43,11 +43,15 @@ def run_worker(name: str, seconds: float, args: list[str]) -> None:
     # If the hook itself is killed, do not keep running without it. This works
     # even in the middle of a slow pattern, unlike a Python timer.
     faulthandler.dump_traceback_later(seconds + 5, exit=True)
-    {"scan": _scan_worker, "audit": _audit_worker}[name](args)
-    _say({"done": True})
+    if name == "peek":
+        from agent_preflight.peek import worker  # imports this module
+    else:
+        worker = {"scan": _scan_worker, "audit": _audit_worker}[name]
+    worker(args)
+    say({"done": True})
 
 
-def _run(name: str, args: list[str], seconds: float) -> tuple[list[dict[str, Any]], bool]:
+def run_limited(name: str, args: list[str], seconds: float) -> tuple[list[dict[str, Any]], bool]:
     """Run a worker for at most ``seconds``. Returns its lines and whether it finished."""
     seconds = max(seconds, 0.1)
     package_root = str(Path(__file__).resolve().parents[1])
@@ -83,14 +87,14 @@ class TimedScan:
 
 def _scan_worker(args: list[str]) -> None:
     files, walk_findings = walk_files(Path(args[0]), max_files=None)
-    _say({"total": len(files), "findings": [f.to_dict() for f in walk_findings]})
+    say({"total": len(files), "findings": [f.to_dict() for f in walk_findings]})
     for path, rel in sorted(files, key=lambda item: priority(item[1])):
-        _say({"findings": [f.to_dict() for f in scan_file(path, rel, FULL_FILE_BYTES)]})
+        say({"findings": [f.to_dict() for f in scan_file(path, rel, FULL_FILE_BYTES)]})
 
 
 def timed_scan(target: str, seconds: float) -> TimedScan:
     """Scan ``target`` for at most ``seconds``, riskiest files first."""
-    lines, complete = _run("scan", [target], seconds)
+    lines, complete = run_limited("scan", [target], seconds)
     report = Report(target=target)
     for line in lines:
         report.extend(_findings(line["findings"]))
@@ -115,17 +119,17 @@ def _audit_worker(args: list[str]) -> None:
     began = time.monotonic()
     store = PinStore.load(Path(args[0]))
     units = installed_units(Path(root) for root in args[1:])
-    _say({"units": [str(u) for u in units]})
+    say({"units": [str(u) for u in units]})
     for unit in units:
         key = str(unit.resolve())
         if key in store.too_slow:
             continue
-        _say({"start": str(unit), "at": time.monotonic() - began})
+        say({"start": str(unit), "at": time.monotonic() - began})
         try:
             result = audit_unit(unit, store)
         except Exception:  # one broken unit must not hide the rest; it stays listed as unchecked
             continue
-        _say(
+        say(
             {
                 "unit": result.path,
                 "status": result.status,
@@ -144,7 +148,7 @@ def timed_audit(roots: list[Path], store: PinStore, seconds: float) -> TimedAudi
     further. A unit that used up most of the time alone would stop every later
     audit too: it is set aside and reported until a full audit has checked it.
     """
-    lines, complete = _run("audit", [str(store.path), *map(str, roots)], seconds)
+    lines, complete = run_limited("audit", [str(store.path), *map(str, roots)], seconds)
     if not lines:
         return TimedAudit(listed=False)
 

@@ -8,12 +8,13 @@ such as descriptions or issue titles, which an attacker controls.
 
 from __future__ import annotations
 
+import re
 import urllib.parse
 from datetime import datetime, timezone
 from typing import Any
 
 from agent_preflight.github import Client, GitHubError, RepoRef
-from agent_preflight.models import Finding, Report, Severity
+from agent_preflight.models import Finding, Maker, Report, Severity
 
 # Seed list of well-known agent skill / tool repositories that attackers
 # imitate. Extend via pull requests.
@@ -46,6 +47,10 @@ def _age_days(value: str | None, now: datetime) -> float | None:
     if not value:
         return None
     return max((now - _parse_time(value)).total_seconds() / 86400, 0.0)
+
+
+def _day(value: Any) -> str | None:
+    return value[:10] if isinstance(value, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT[\d:]+Z", value) else None
 
 
 def _normalize(name: str) -> str:
@@ -193,6 +198,22 @@ def check_repo(repo: RepoRef, client: Client, now: datetime | None = None) -> Re
     except (GitHubError, ValueError, TypeError):
         issue_count = None
 
+    is_organization = (owner_data or repo_data.get("owner") or {}).get("type") == "Organization"
+    verified = False
+    if is_organization:
+        try:
+            verified = client.get_json(f"/orgs/{repo.owner}").get("is_verified") is True
+        except (GitHubError, AttributeError):
+            pass
+
     report = Report(target=repo.url)
+    report.maker = Maker(
+        owner=repo.owner,
+        is_organization=is_organization,
+        verified=verified,
+        owner_created=_day((owner_data or {}).get("created_at")),
+        repo_created=_day(repo_data.get("created_at")),
+        stars=int(repo_data.get("stargazers_count") or 0),
+    )
     report.extend(analyze(repo, repo_data, owner_data, issue_count, now))
     return report

@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from agent_preflight.models import Finding
+from agent_preflight.models import Finding, Maker
 from agent_preflight.pinning import default_store_path, write_atomic
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 TTL_SECONDS = 6 * 60 * 60
 MAX_ENTRIES = 500
 UNREACHABLE_BACKOFF_SECONDS = 2 * 60
@@ -92,9 +93,20 @@ class ReputationCache:
             return None
         return findings  # type: ignore[return-value]
 
-    def put(self, full_name: str, findings: list[Finding], now: float | None = None) -> None:
+    def maker(self, full_name: str) -> Maker | None:
+        """Who is behind a repository that ``get`` still knows."""
+        entry = self.repos.get(full_name.lower())
+        return Maker.from_dict(entry.get("maker")) if isinstance(entry, dict) else None
+
+    def put(
+        self, full_name: str, findings: list[Finding], now: float | None = None, maker: Maker | None = None
+    ) -> None:
         now = time.time() if now is None else now
-        self.repos[full_name.lower()] = {"checked_at": now, "findings": [f.to_dict() for f in findings]}
+        self.repos[full_name.lower()] = {
+            "checked_at": now,
+            "findings": [f.to_dict() for f in findings],
+            "maker": asdict(maker) if maker else None,
+        }
         self.dirty = True
 
     # backing off
