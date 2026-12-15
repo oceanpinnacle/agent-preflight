@@ -34,8 +34,9 @@ import sys
 from dataclasses import replace
 from typing import Any
 
+from agent_preflight.cache import RATE_LIMIT_BACKOFF_SECONDS, UNREACHABLE_BACKOFF_SECONDS, ReputationCache
 from agent_preflight.commands import BASH, POWERSHELL, find_install_targets
-from agent_preflight.github import Client, GitHubClient, GitHubError
+from agent_preflight.github import Client, GitHubClient, GitHubError, RepoRef
 from agent_preflight.ignore import IgnoreList, touches_ignore_list, unit_key
 from agent_preflight.models import Finding, Report, Severity, Verdict
 from agent_preflight.reputation import check_repo, typosquat_target
@@ -80,6 +81,7 @@ def assess_command(
     client: Client | None,
     ignore: IgnoreList | None = None,
     shell: str = BASH,
+    cache: ReputationCache | None = None,
 ) -> Report:
     """Build a report for a shell command that is about to run."""
     report = Report(target="command")
@@ -95,14 +97,7 @@ def assess_command(
 
     for target in find_install_targets(command, cwd, shell):
         name = target.repo.full_name
-        found: list[Finding] = []
-        if client is None:
-            found.append(Finding("HK002", Severity.INFO, "Reputation check skipped (offline mode)", name))
-        else:
-            try:
-                found.extend(replace(f, file=name) for f in check_repo(target.repo, client).findings)
-            except GitHubError as exc:
-                found.append(Finding("HK001", Severity.INFO, f"Could not check reputation: {exc}", name))
+        found = _reputation(target.repo, client, cache)
 
         # Name imitation needs no network, so check it even when GitHub is unreachable.
         imitated = typosquat_target(target.repo)
@@ -117,8 +112,36 @@ def assess_command(
     return report
 
 
+def _reputation(repo: RepoRef, client: Client | None, cache: ReputationCache | None) -> list[Finding]:
+    """Reputation findings for one repository, from the cache when possible."""
+    name = repo.full_name
+    cached = cache.get(name) if cache is not None else None
+    if cached is not None:
+        return [replace(f, file=name) for f in cached]
+    if client is None:
+        return [Finding("HK002", Severity.INFO, "Reputation check skipped (offline mode)", name)]
+    paused = cache.paused() if cache is not None else None
+    if paused:
+        return [Finding("HK001", Severity.INFO, f"Reputation check skipped for now: {paused}", name)]
+    try:
+        findings = [replace(f, file=name) for f in check_repo(repo, client).findings]
+    except GitHubError as exc:
+        if cache is not None:
+            if exc.rate_limited:
+                cache.pause(str(exc), until=exc.retry_at, seconds=RATE_LIMIT_BACKOFF_SECONDS)
+            elif exc.unreachable:
+                cache.pause("GitHub API unreachable", seconds=UNREACHABLE_BACKOFF_SECONDS)
+        return [Finding("HK001", Severity.INFO, f"Could not check reputation: {exc}", name)]
+    if cache is not None:
+        cache.put(name, findings)
+    return findings
+
+
 def pre_tool_use(
-    event: dict[str, Any], client: Client | None, ignore: IgnoreList | None = None
+    event: dict[str, Any],
+    client: Client | None,
+    ignore: IgnoreList | None = None,
+    cache: ReputationCache | None = None,
 ) -> dict[str, Any] | None:
     shell = SHELL_TOOLS.get(event.get("tool_name"))
     if shell is None:
@@ -127,9 +150,15 @@ def pre_tool_use(
     if not isinstance(command, str) or not command.strip():
         return None
 
-    report = assess_command(
-        command, event.get("cwd"), client, ignore if ignore is not None else IgnoreList.load(), shell
-    )
+    if ignore is None:
+        ignore = IgnoreList.load()
+    if cache is None:
+        cache = ReputationCache.load()
+    report = assess_command(command, event.get("cwd"), client, ignore, shell, cache)
+    try:
+        cache.save()
+    except OSError:
+        pass  # a cache that cannot be written only costs speed
     verdict = report.verdict
     if verdict is Verdict.ALLOW:
         return None  # stay silent: never auto-approve

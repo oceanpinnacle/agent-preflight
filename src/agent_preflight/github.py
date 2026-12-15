@@ -36,9 +36,17 @@ _REPO_PATTERNS = (
 class GitHubError(Exception):
     """The GitHub API could not answer (network, rate limit, not found)."""
 
-    def __init__(self, message: str, status: int | None = None):
+    def __init__(self, message: str, status: int | None = None, *, rate_limited: bool = False,
+                 retry_at: float | None = None):
         super().__init__(message)
         self.status = status
+        self.rate_limited = rate_limited
+        self.retry_at = retry_at  # epoch seconds when a rate limit resets, if known
+
+    @property
+    def unreachable(self) -> bool:
+        """The network or GitHub itself failed, rather than this request."""
+        return self.status is None
 
 
 @dataclass(frozen=True)
@@ -94,7 +102,12 @@ class GitHubClient:
                 body = resp.read(MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as exc:
             if exc.code in (403, 429) and exc.headers.get("x-ratelimit-remaining") == "0":
-                raise GitHubError("GitHub API rate limit reached; set GITHUB_TOKEN to raise it", exc.code) from None
+                raise GitHubError(
+                    "GitHub API rate limit reached; set GITHUB_TOKEN to raise it",
+                    exc.code,
+                    rate_limited=True,
+                    retry_at=_epoch(exc.headers.get("x-ratelimit-reset")),
+                ) from None
             if exc.code == 404:
                 raise GitHubError("not found or not accessible", 404) from None
             raise GitHubError(f"GitHub API returned HTTP {exc.code}", exc.code) from None
@@ -103,3 +116,10 @@ class GitHubClient:
         if len(body) > MAX_RESPONSE_BYTES:
             raise GitHubError("GitHub API response too large")
         return json.loads(body)
+
+
+def _epoch(value: str | None) -> float | None:
+    try:
+        return float(value) if value else None
+    except ValueError:
+        return None

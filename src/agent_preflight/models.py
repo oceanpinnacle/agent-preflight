@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import IntEnum
+from typing import Any
 
 
 class Severity(IntEnum):
@@ -48,6 +49,19 @@ class Finding:
         if self.file is None:
             return ""
         return f"{self.file}:{self.line}" if self.line is not None else self.file
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON-friendly form for the pin store and caches."""
+        return {"rule_id": self.rule_id, "severity": int(self.severity), "message": self.message,
+                "file": self.file, "line": self.line}
+
+    @classmethod
+    def from_dict(cls, d: Any) -> Finding | None:
+        """Inverse of ``to_dict``; None for anything malformed."""
+        try:
+            return cls(d["rule_id"], Severity(int(d["severity"])), d["message"], d.get("file"), d.get("line"))
+        except (KeyError, ValueError, TypeError, AttributeError):
+            return None
 
 
 @dataclass

@@ -15,13 +15,13 @@ import hashlib
 import json
 import os
 import tempfile
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
 from agent_preflight import rules
-from agent_preflight.models import Finding, Report, Severity
+from agent_preflight.models import Finding, Report
 from agent_preflight.scanner import scan_file, walk_files
 
 STORE_VERSION = 1
@@ -170,19 +170,6 @@ def hash_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _finding_to_dict(f: Finding) -> dict[str, Any]:
-    d = asdict(f)
-    d["severity"] = int(f.severity)
-    return d
-
-
-def _finding_from_dict(d: dict[str, Any]) -> Finding | None:
-    try:
-        return Finding(d["rule_id"], Severity(int(d["severity"])), d["message"], d.get("file"), d.get("line"))
-    except (KeyError, ValueError, TypeError):
-        return None
-
-
 def audit_unit(unit: Path, store: PinStore) -> UnitResult:
     key = str(unit.resolve())
     files, walk_findings = walk_files(unit)
@@ -200,7 +187,7 @@ def audit_unit(unit: Path, store: PinStore) -> UnitResult:
         status = CHANGED if to_scan or removed else UNCHANGED
         kept = [
             f
-            for f in (_finding_from_dict(d) for d in pin.get("findings", []))
+            for f in (Finding.from_dict(d) for d in pin.get("findings", []))
             if f is not None and f.file in hashes and f.file not in to_scan
         ]
 
@@ -214,7 +201,7 @@ def audit_unit(unit: Path, store: PinStore) -> UnitResult:
 
     store.units[key] = {
         "files": hashes,
-        "findings": [_finding_to_dict(f) for f in file_findings],
+        "findings": [f.to_dict() for f in file_findings],
         "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     return UnitResult(str(unit), status, sorted(to_scan) if status == CHANGED else [], report)

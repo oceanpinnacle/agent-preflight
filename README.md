@@ -90,8 +90,11 @@ flowchart LR
 | 🟡 **ASK** | Medium or high severity signals. You decide. |
 | 🔴 **BLOCK** | Critical signals, such as credential access combined with an exfiltration endpoint. |
 
-If GitHub is unreachable or the hook itself fails, it lets the command through
-(fail open). Set `AGENT_PREFLIGHT_OFFLINE=1` to skip all network lookups.
+Reputation results are cached for 6 hours, so repeated installs from the same
+repository do not call GitHub again. If GitHub is unreachable, its rate limit
+is used up, or the hook itself fails, the command goes through (fail open),
+and the hook pauses its GitHub lookups for a while instead of waiting on every
+command. Set `AGENT_PREFLIGHT_OFFLINE=1` to skip all network lookups.
 
 Slash commands such as `/plugin install` cannot be intercepted by hooks; the
 session-start audit is what covers them. The first audit records a baseline
