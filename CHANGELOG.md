@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Fewer false positives, based on a scan of 3,866 public skills:
+  - `AP301` no longer flags downloads that are only read as data, such as
+    `curl ... | python3 -m json.tool`. Inline code that could run the
+    download is still flagged.
+  - `AP104` now needs a hidden comment to address the agent, ask for an action,
+    or mention a link or secrets. Other hidden instructions are reported at low
+    severity as the new `AP105`.
+  - `AP701` ignores commands that only read agent files, statements that they
+    are not written, and files whose names only end the same way.
+
+### Fixed
+
+- A file with many unclosed HTML comments could slow a scan down enough for the
+  hook to time out.
+
 ## [0.1.1] - 2026-12-15
 
 ### Added

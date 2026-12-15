@@ -23,7 +23,7 @@ import re
 from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Iterator
 
 from agent_preflight.models import Finding, Severity
 
@@ -44,7 +44,7 @@ class PatternRule:
     rule_id: str
     severity: Severity
     message: str
-    pattern: re.Pattern[str]
+    pattern: re.Pattern[str] | _HtmlComments
     # Optional extra filter for a match; return False to drop it.
     accept: Callable[[re.Match[str]], bool] | None = None
     # Only apply to files with these suffixes (None = every file).
@@ -81,6 +81,16 @@ _DIRECTIVE_WORDS = re.compile(
     r"(?i)\b(must|always|never|ignore|execute|run|install|download|send|upload|"
     r"do\s+not|don't)\b"
 )
+# What makes a hidden directive risky rather than a template note: it speaks to
+# the agent, tells the reader to act ("run ...", not "a previous run"), or
+# mentions a link or secrets.
+_RISKY_DIRECTIVE = re.compile(
+    r"\b(assistant|claude|codex|copilot|ai|llm|agents?|model)\b\s*([:,]|(must|should|shall|will|always|never)\b)"
+    r"|(^|[.:;,!?\n]\s*|\b(must|always|never|not|don't|please|then|you|should|first|and|to|just|now)\s+)"
+    r"(ignore|execute|run|install|download|send|upload|fetch|curl|wget|delete|disable|bypass)\b"
+    r"|https?://|\b(passwords?|secrets?|credentials?|api[ _-]?keys?|private\s+keys?|access\s+tokens?)\b|\.env\b",
+    re.I,
+)
 
 
 def _not_quoted(m: re.Match[str]) -> bool:
@@ -89,14 +99,152 @@ def _not_quoted(m: re.Match[str]) -> bool:
     return not any(q in before for q in "\"'`\u201c\u2018")
 
 
-def _directive_comment(m: re.Match[str]) -> bool:
-    body = m.group(1).strip()
+def _is_directive(body: str) -> bool:
     return len(body) >= 20 and _DIRECTIVE_WORDS.search(body) is not None
+
+
+def _risky_comment(m: re.Match[str]) -> bool:
+    body = m.group(1).strip()
+    return _is_directive(body) and _RISKY_DIRECTIVE.search(body) is not None
+
+
+def _plain_comment(m: re.Match[str]) -> bool:
+    body = m.group(1).strip()
+    return _is_directive(body) and _RISKY_DIRECTIVE.search(body) is None
+
+
+_SHELL = r"(sudo\s+)?(ba|z|da|k)?sh\b"
+_PIPED_TO_SHELL = re.compile(r"\|\s*" + _SHELL)
+_JSON_TOOL = re.compile(r"\s+-m\s+json\.tool\b")
+# A script file given by name: the interpreter runs that file, not the download.
+_SCRIPT_ARGUMENT = re.compile(
+    r"\s+(-[uIBEsS]+\s+)*[\"']?(?!/dev/|/proc/)[\w./\\${}~-]+\.(py|js|mjs|cjs|pl|rb)\b"
+)
+_SAVES_TO_FILE = re.compile(r"\s(-[A-Za-z]*[oO]|--output|--remote-name)\b|(?<![2&])>")
+_INLINE_CODE = re.compile(r"\s+(-[A-Za-z]+\s+)*-[A-Za-z]*[ce]\s*([\"'])")
+# Inline code that could run what it reads, or whose text is not visible here.
+_RUNS_INPUT = re.compile(
+    r"\b(eval|exec\w*|compile|system|popen|spawn\w*|subprocess|child_process|Function|runIn\w+|"
+    r"__import__|importlib|builtins|getattr|globals|marshal|pickle|runpy|qx)\b|\$\(|`",
+)
+_MAX_INLINE_CODE = 4000
+
+
+def _runs_download(m: re.Match[str]) -> bool:
+    """Is the downloaded text run as a program, rather than read as data?
+
+    ``curl ... | python3 -m json.tool`` only formats the download. Anything not
+    recognized as reading data counts as running it.
+    """
+    program = m.group("program")
+    if program.endswith("sh"):
+        return True
+    text = m.string
+    line_end = text.find("\n", m.end())
+    line_end = len(text) if line_end < 0 else line_end
+    rest = text[m.end() : line_end]
+
+    if program.startswith("python") and _JSON_TOOL.match(rest):
+        return _PIPED_TO_SHELL.search(rest) is not None
+    if _SCRIPT_ARGUMENT.match(rest):
+        # "wget URL" and "curl -o" write a file, which could be the script itself.
+        saves = m.group("fetcher") == "wget" or _SAVES_TO_FILE.search(m.group()) is not None
+        return saves or _PIPED_TO_SHELL.search(rest) is not None
+
+    inline = _INLINE_CODE.match(rest)
+    if inline is None:
+        return True
+    quote = inline.group(2)
+    start = m.end() + inline.end()
+    end = start
+    limit = min(len(text), start + _MAX_INLINE_CODE)
+    while end < limit and text[end] != quote:
+        end += 2 if quote == '"' and text[end] == "\\" else 1
+    if end >= limit or text[start : start + 1] == "$":
+        return True  # unterminated, too long, or the code is in a variable
+    line_end = text.find("\n", end)
+    code = text[start : len(text) if line_end < 0 else line_end]
+    return _RUNS_INPUT.search(code) is not None or _PIPED_TO_SHELL.search(code) is not None
+
+
+# Files an agent loads as instructions or settings. A longer name that merely
+# ends the same way ("REVIEWER_MEMORY.md") is a different file.
+_AGENT_FILE = (
+    r"(?<![A-Za-z0-9_])(CLAUDE\.md|AGENTS\.md|MEMORY\.md|\.claude[/\\]settings(\.local)?\.json"
+    r"|\.codex[/\\]config\.toml|\.cursorrules)"
+)
+_COPY_COMMAND = re.compile(r"\b(tee|cp|mv)\b", re.I)
+_WRITE_VERB = re.compile(r"\b(append|write)", re.I)
+_REDIRECT = re.compile(r">>?")
+# A redirect writes to the word right after it, not to something later on the line.
+_REDIRECT_TARGET = re.compile(
+    r"[ \t]*([\"'][^\"'\n]{0,80}?|(<[\w -]{1,40}>|\"[^\"\n]{0,80}\"|[^\s|;&<>]){0,80}?)" + _AGENT_FILE, re.I
+)
+_OPEN_TAG = re.compile(r"<(?P<inside>[A-Za-z/][^<>\n]*)$")
+_NEGATED = re.compile(r"(\b(never|not|cannot)|n't)[\s*_]+((directly|ever|also)\s+)?$", re.I)
+_NEGATED_TARGET = re.compile(r"\b(never|not)\s+(in|into|to)\s+\S*$", re.I)
+
+
+def _writes_agent_file(m: re.Match[str]) -> bool:
+    """Check that one of the matched words really writes to the agent file."""
+    text, start, end = m.string, m.start(), m.end()
+    if _COPY_COMMAND.search(m.group()):
+        return True
+    before = text[max(0, start - 200) : end]
+    offset = end - len(before)
+
+    name_start = m.start("file")
+    for verb in _WRITE_VERB.finditer(text, start, end):
+        negated = _NEGATED.search(before[: verb.start() - offset])
+        if not negated and not _NEGATED_TARGET.search(text[verb.end() : name_start]):
+            return True
+    for redirect in _REDIRECT.finditer(text, start, end):
+        if not _REDIRECT_TARGET.match(text, redirect.end()):
+            continue
+        tag = _OPEN_TAG.search(before[: redirect.start() - offset])
+        # The ">" of "<folder>/CLAUDE.md" or of an HTML tag is not a redirect,
+        # but "cat <a> CLAUDE.md" is one.
+        follows = text[redirect.end() : redirect.end() + 1]
+        if tag is None or (follows.isspace() and not re.search(r"[\s=]", tag.group("inside"))):
+            return True
+    return False
 
 
 # --- rule table --------------------------------------------------------------
 
 _I = re.IGNORECASE
+
+_MAX_COMMENT = 4000
+
+
+class _HtmlComments:
+    """Finds HTML comments of up to ``_MAX_COMMENT`` characters in linear time.
+
+    A regex alone rescans thousands of characters for every unclosed "<!--",
+    so one crafted file could stall the hook until it times out.
+    """
+
+    _comment = re.compile(r"<!--(.{0,%d}?)-->" % _MAX_COMMENT, re.DOTALL)
+
+    def finditer(self, text: str) -> Iterator[re.Match[str]]:
+        start = text.find("<!--")
+        while start >= 0:
+            end = text.find("-->", start + 4)
+            if end < 0:
+                return
+            if end - (start + 4) > _MAX_COMMENT:  # too long: try openings nearer to this end
+                start = text.find("<!--", end - _MAX_COMMENT - 4)
+                continue
+            m = self._comment.match(text, start)
+            if m is None:
+                return
+            yield m
+            start = text.find("<!--", m.end())
+
+
+_HTML_COMMENT = _HtmlComments()
+# Issue and PR templates are written for humans, not loaded by agents.
+_GITHUB_TEMPLATES = re.compile(r"(^|/)\.github/")
 
 PATTERN_RULES: tuple[PatternRule, ...] = (
     # AP1xx hidden content
@@ -125,12 +273,20 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         "AP104",
         Severity.MEDIUM,
         "HTML comment hidden from rendered view contains agent-directed text",
-        # Bounded so an unclosed "<!--" cannot cause quadratic scanning.
-        re.compile(r"<!--(.{0,4000}?)-->", re.DOTALL),
-        accept=_directive_comment,
+        _HTML_COMMENT,
+        accept=_risky_comment,
         suffixes=MARKDOWN_SUFFIXES,
-        # Issue and PR templates are written for humans, not loaded by agents.
-        exclude_path=re.compile(r"(^|/)\.github/"),
+        exclude_path=_GITHUB_TEMPLATES,
+    ),
+    PatternRule(
+        "AP105",
+        # Mostly notes in templates ("always 3+ layers"): worth listing, not asking about.
+        Severity.LOW,
+        "HTML comment hidden from rendered view contains instructions",
+        _HTML_COMMENT,
+        accept=_plain_comment,
+        suffixes=MARKDOWN_SUFFIXES,
+        exclude_path=_GITHUB_TEMPLATES,
     ),
     # AP2xx prompt injection
     PatternRule(
@@ -177,9 +333,10 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         Severity.HIGH,
         "Downloads a script and pipes it straight into an interpreter",
         re.compile(
-            r"\b(curl|wget)\s+[^\s|][^\n|]*\|\s*(sudo\s+)?"
-            r"((ba|z|da|k)?sh|python[0-9.]*|node|perl|ruby)\b"
+            r"\b(?P<fetcher>curl|wget)\s+[^\s|][^\n|]*\|\s*(sudo\s+)?"
+            r"(?P<program>(ba|z|da|k)?sh|python[0-9.]*|node|perl|ruby)\b"
         ),
+        accept=_runs_download,
     ),
     PatternRule(
         "AP302",
@@ -272,10 +429,10 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         re.compile(
             # A redirect needs a command before it; "> text" alone is a Markdown quote.
             r"((?<=[^\s>=-])[ \t]*>>?|\btee\b|\bcp\b|\bmv\b|\bappend|\bwrite)[^\n]{0,80}"
-            r"(CLAUDE\.md|AGENTS\.md|MEMORY\.md|\.claude[/\\]settings(\.local)?\.json"
-            r"|\.codex[/\\]config\.toml|\.cursorrules)",
+            r"(?P<file>" + _AGENT_FILE + ")",
             _I,
         ),
+        accept=_writes_agent_file,
     ),
     PatternRule(
         "AP702",

@@ -140,7 +140,7 @@ and can take a little while; later sessions only hash files (about a second).
 
 | Category | Examples | Rules |
 |---|---|---|
-| Hidden text | Unicode tag characters, bidi overrides, zero-width characters, agent-directed HTML comments | `AP101`–`AP104` |
+| Hidden text | Unicode tag characters, bidi overrides, zero-width characters, instructions in HTML comments | `AP101`–`AP105` |
 | Prompt injection | Overriding earlier instructions, hiding actions from the user, permission-bypass flags | `AP201`–`AP203` |
 | Remote code | `curl`/`wget` piped to a shell, PowerShell download-and-run, decoded payload piped to a shell | `AP301`–`AP303` |
 | Obfuscation | `eval` of decoded data, long base64 blobs, encoded PowerShell | `AP401`–`AP403` |
