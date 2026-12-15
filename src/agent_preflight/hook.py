@@ -56,7 +56,8 @@ COMMAND_RULES = frozenset({"AP101", "AP102", "AP203", "AP301", "AP302", "AP303",
 # Claude Code tools that run shell commands, and how to parse their commands.
 SHELL_TOOLS = {"Bash": BASH, "PowerShell": POWERSHELL}
 
-IGNORE_HINT = "False positive? You can silence it yourself; see: agent-preflight ignore --help"
+# Shown to Claude too: make clear that silencing a finding is the user's call.
+IGNORE_HINT = "If this is a false positive, the user (not the agent) can silence it: see agent-preflight ignore --help"
 
 
 def _format_findings(report: Report) -> str:

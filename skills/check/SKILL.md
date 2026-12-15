@@ -11,9 +11,10 @@ Target: $ARGUMENTS
 
 Run agent-preflight on the target and explain the result to the user. The tool
 is in this plugin; run it with `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py"`,
-or with `python -I` if `python3` is not available. Exit code 0 means no notable
-risk signals, 1 means risk signals were found, 2 means the target could not be
-checked.
+or with `python -I` if `python3` is not available. Use the Bash tool (not
+PowerShell) so the commands match this skill's permissions, and run each on its own,
+without `&&`, `;`, pipes or `echo $?`: the verdict line in the output already
+says what the result is.
 
 ## Steps
 
@@ -22,12 +23,17 @@ checked.
 2. **GitHub repository: check its reputation first.** This reads metadata only
    and downloads no code:
    `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py" check <owner/name>`
-3. **GitHub repository: then scan its contents.** Clone it without running
-   anything into a new temporary folder, then scan that folder:
-   `git clone --depth 1 https://github.com/<owner>/<name> <new temp folder>`
+3. **GitHub repository: then scan its contents.** Clone it, without running
+   anything, into a new folder under the system temporary directory, then scan
+   that folder. Write the temporary directory as an absolute path (no shell
+   variables), and let `git clone` create the folder (no `mkdir`):
+   `git clone --depth 1 https://github.com/<owner>/<name> <absolute temp path>/agent-preflight-check/<owner>-<name>`
    `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/cli.py" scan <that folder>`
-   Do not install, build, import or run anything from the clone. Tell the user
-   where the clone is so they can delete it.
+   If the clone needs the user's approval, ask for it. **Never clone inside the
+   current project or working directory**: files such as `CLAUDE.md` or
+   `.claude/` in the clone could then be loaded as instructions. Do not install,
+   build, import or run anything from the clone. Tell the user where the clone
+   is so they can delete it.
 4. **Local folder: scan it** with the `scan` command.
 5. **Report** in the user's language:
    - the overall verdict (ALLOW, ASK or BLOCK) from each command;
