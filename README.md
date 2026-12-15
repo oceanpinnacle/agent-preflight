@@ -1,8 +1,24 @@
-# agent-preflight
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="agent-preflight: look before your agent installs" width="100%">
+</p>
 
-[![CI](https://github.com/oceanpinnacle/agent-preflight/actions/workflows/ci.yml/badge.svg)](https://github.com/oceanpinnacle/agent-preflight/actions/workflows/ci.yml)
+<p align="center">
+  <a href="https://github.com/oceanpinnacle/agent-preflight/actions/workflows/ci.yml"><img src="https://github.com/oceanpinnacle/agent-preflight/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/dependencies-0-brightgreen" alt="Zero runtime dependencies">
+  <img src="https://img.shields.io/badge/Claude%20Code-plugin-D97757" alt="Claude Code plugin">
+</p>
 
-> Pre-install safety checks for AI agent skills and GitHub repositories.
+<p align="center">
+  <b>Pre-install safety checks for AI agent skills, plugins and GitHub repositories.</b><br>
+  <a href="#-quick-start">Quick start</a> ·
+  <a href="#-how-it-works">How it works</a> ·
+  <a href="#-what-it-detects">What it detects</a> ·
+  <a href="#-command-line">Command line</a>
+</p>
+
+---
 
 AI coding agents such as Claude Code and Codex can pull skills, plugins and
 repositories straight from the internet and run them. `agent-preflight` sits in
@@ -10,25 +26,25 @@ front of that step: it intercepts the install, inspects the source and the
 repository's reputation, and reports risk signals **before** anything lands on
 your machine.
 
-> **Status:** early development (MVP). Not ready for use.
+<p align="center">
+  <img src="docs/assets/demo-hook.svg" alt="agent-preflight asks for confirmation before Claude clones a look-alike repository" width="90%">
+</p>
 
-## Planned MVP
+> [!NOTE]
+> Early development. Expect false positives and breaking changes.
 
-1. **Install interception** — a Claude Code `PreToolUse` hook that catches
-   `git clone`, `npx skills add`, `curl | sh` and similar commands, and blocks
-   or asks for confirmation when risk is found.
-2. **Reputation signals** — repository age, star velocity, author history,
-   typosquatting against well-known skill names, and issues that mention
-   malware.
-3. **Static checks** — suspicious patterns in `SKILL.md` and bundled scripts
-   (hidden instructions, invisible Unicode, exfiltration, obfuscation).
-4. **Update pinning** — record a hash at install time and re-scan only the
-   changed files when a skill is updated.
+## ✨ Highlights
 
-## Install as a Claude Code plugin
+- 🛑 **Catches installs as they happen**: hooks into Claude Code and checks `git clone`, `npx skills add`, `pip`/`npm` installs from GitHub and more, before they run.
+- 🕵️ **Repository reputation**: brand-new repos and owners, star inflation, look-alike names of well-known skill repos, open malware reports.
+- 🔍 **Static scan**: hidden instructions, invisible Unicode, prompt injection, `curl`-to-shell, obfuscated payloads, credential access and exfiltration.
+- 📌 **Update pinning**: every installed skill is pinned by file hashes; updates are re-scanned, but only the files that changed.
+- 🪶 **Tiny supply chain**: Python standard library only. Nothing to `pip install` for the hook.
+- 🤝 **Never auto-approves**: silent when clean, so Claude Code's normal permission prompts still apply.
 
-Requires Python 3.10+ on `PATH` as `python3` or `python`. No packages are
-installed; the hook runs straight from the plugin directory.
+## 🚀 Quick start
+
+Requires Python 3.10+ on `PATH` as `python3` or `python`.
 
 ```text
 /plugin install agent-preflight --marketplace oceanpinnacle/agent-preflight
@@ -47,24 +63,62 @@ To try it for one session from a local checkout:
 claude --plugin-dir path/to/agent-preflight
 ```
 
-### What the hook does
+## 🧭 How it works
+
+```mermaid
+flowchart LR
+    A["Claude wants to run<br/>git clone / npx skills add / ..."] --> B{"agent-preflight<br/>PreToolUse"}
+    B -- "no signals" --> C["Normal permission prompt"]
+    B -- "risk signals" --> D["🟡 Ask you first"]
+    B -- "strong signals" --> E["🔴 Deny and tell Claude why"]
+    C --> F["Clone"]
+    D --> F
+    F --> G["PostToolUse<br/>scan the cloned files"]
+    H["New session"] --> I["SessionStart<br/>audit installed skills by hash"]
+```
 
 | When | What happens |
 |---|---|
-| Before a Bash command (`PreToolUse`) | Finds code the command is about to fetch from GitHub (`git clone`, `gh repo clone`, `npx skills add`, `claude plugin marketplace add`, `pip`/`npm`/`uvx` installs from GitHub), checks each repository's reputation, and applies high-confidence rules to the command itself (`curl \| sh`, decoded payloads piped to a shell, ...). Risk signals → you are asked to confirm. Strong signals → the command is denied and Claude is told why. |
-| After a `git clone` (`PostToolUse`) | Statically scans the cloned directory and warns Claude and you before any of that code is used. |
-| Session start (`SessionStart`) | Audits installed skills and plugins (`~/.claude/skills`, `~/.claude/plugins`, `~/.codex/...`, the project's `.claude/skills`). Each one is pinned by file hashes; new ones are scanned in full, updated ones only in the changed files. Risky new or updated skills are reported to Claude and you. |
+| **Before a Bash command** (`PreToolUse`) | Finds code the command is about to fetch from GitHub (`git clone`, `gh repo clone`, `npx skills add`, `claude plugin marketplace add`, `pip`/`npm`/`uvx` installs from GitHub), checks each repository's reputation, and applies high-confidence rules to the command itself. Risk signals: you are asked to confirm. Strong signals: the command is denied and Claude is told why. |
+| **After a `git clone`** (`PostToolUse`) | Statically scans the cloned directory and warns Claude and you before any of that code is used. |
+| **Session start** (`SessionStart`) | Audits installed skills and plugins (`~/.claude/skills`, `~/.claude/plugins`, `~/.codex/...`, the project's `.claude/skills`). New ones are scanned in full, updated ones only in the changed files. |
 
-The hook never auto-approves anything: when it finds nothing, it stays silent
-and Claude Code's normal permission prompts apply. If GitHub is unreachable or
-the hook itself fails, it lets the command through (fail open). Set
-`AGENT_PREFLIGHT_OFFLINE=1` to skip all network lookups.
+| Verdict | Meaning |
+|---|---|
+| 🟢 **ALLOW** | Nothing above low severity. The hook stays silent. |
+| 🟡 **ASK** | Medium or high severity signals. You decide. |
+| 🔴 **BLOCK** | Critical signals, such as credential access combined with an exfiltration endpoint. |
+
+If GitHub is unreachable or the hook itself fails, it lets the command through
+(fail open). Set `AGENT_PREFLIGHT_OFFLINE=1` to skip all network lookups.
 
 Slash commands such as `/plugin install` cannot be intercepted by hooks; the
 session-start audit is what covers them. The first audit records a baseline
 and can take a little while; later sessions only hash files (about a second).
 
-## Command-line usage
+## 🔎 What it detects
+
+| Category | Examples | Rules |
+|---|---|---|
+| Hidden text | Unicode tag characters, bidi overrides, zero-width characters, agent-directed HTML comments | `AP101`–`AP104` |
+| Prompt injection | Overriding earlier instructions, hiding actions from the user, permission-bypass flags | `AP201`–`AP203` |
+| Remote code | `curl`/`wget` piped to a shell, PowerShell download-and-run, decoded payload piped to a shell | `AP301`–`AP303` |
+| Obfuscation | `eval` of decoded data, long base64 blobs, encoded PowerShell | `AP401`–`AP403` |
+| Credentials | SSH keys, cloud and registry credentials, browser, keychain and wallet secrets | `AP501`–`AP502` |
+| Exfiltration | Webhook and tunneling endpoints, raw IP URLs | `AP601`–`AP602` |
+| Persistence | Writes to agent instruction files, shell startup files, cron, launch agents, Run keys | `AP701`–`AP702` |
+| Destructive | Recursive delete of the root or home directory | `AP801` |
+| Combined | Credential access **and** an exfiltration endpoint in the same unit | `AP990` |
+| Reputation | Repo and owner age, star inflation, look-alike names, malware reports | `RP101`–`RP109` |
+
+Findings never quote the scanned content, so a malicious skill cannot smuggle
+instructions back into your agent through the report.
+
+## 💻 Command line
+
+<p align="center">
+  <img src="docs/assets/demo-scan.svg" alt="agent-preflight scan output with verdict BLOCK" width="90%">
+</p>
 
 ```sh
 agent-preflight scan path/to/skill          # human-readable report
@@ -83,11 +137,11 @@ Exit codes: `0` no notable risk signals, `1` risk signals found, `2` usage error
 The scanner only reads files. It never executes, imports or builds anything
 from the target, and it does not follow symbolic links.
 
-## What this tool does not do
+## ⚠️ What this tool does not do
 
 `agent-preflight` reports **risk signals**, not a guarantee of safety. A clean
 result does not mean a skill is safe. Always review what you install.
 
-## License
+## 📄 License
 
 Licensed under the [Apache License 2.0](LICENSE).

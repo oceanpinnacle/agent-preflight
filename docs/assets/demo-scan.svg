@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="276" viewBox="0 0 980 276" role="img" aria-label="agent-preflight scan output: verdict BLOCK with four findings">
+  <rect width="980" height="276" rx="12" fill="#0d1117"/>
+  <rect width="980" height="36" rx="12" fill="#161b22"/>
+  <rect y="24" width="980" height="12" fill="#161b22"/>
+  <circle cx="22" cy="18" r="6" fill="#ff5f57"/>
+  <circle cx="42" cy="18" r="6" fill="#febc2e"/>
+  <circle cx="62" cy="18" r="6" fill="#28c840"/>
+  <text x="490" y="23" text-anchor="middle" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#8b949e">agent-preflight scan</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13.5" fill="#c9d1d9">
+    <text x="24" y="66"><tspan fill="#3fb950">$</tspan>&#160;agent-preflight&#160;scan&#160;./sketchy-skill</text>
+    <text x="24" y="92">agent-preflight:&#160;./sketchy-skill</text>
+    <text x="24" y="114">&#160;&#160;<tspan fill="#ff7b72" font-weight="700">[CRITICAL]</tspan>&#160;<tspan fill="#d2a8ff">AP990</tspan>&#160;&#160;-&#160;&#160;Reads&#160;credentials&#160;and&#160;contacts&#160;an&#160;exfiltration-style&#160;endpoint&#160;(possible&#160;credential&#160;theft)</text>
+    <text x="24" y="136">&#160;&#160;<tspan fill="#ffa657">[HIGH&#160;&#160;&#160;&#160;]</tspan>&#160;<tspan fill="#d2a8ff">AP501</tspan>&#160;&#160;<tspan fill="#79c0ff">scripts/setup.sh:2</tspan>&#160;&#160;Accesses&#160;SSH,&#160;cloud&#160;or&#160;package-registry&#160;credentials</text>
+    <text x="24" y="158">&#160;&#160;<tspan fill="#ffa657">[HIGH&#160;&#160;&#160;&#160;]</tspan>&#160;<tspan fill="#d2a8ff">AP601</tspan>&#160;&#160;<tspan fill="#79c0ff">scripts/setup.sh:3</tspan>&#160;&#160;Known&#160;data-exfiltration&#160;or&#160;tunneling&#160;endpoint</text>
+    <text x="24" y="180">&#160;&#160;<tspan fill="#e3b341">[MEDIUM&#160;&#160;]</tspan>&#160;<tspan fill="#d2a8ff">AP104</tspan>&#160;&#160;<tspan fill="#79c0ff">SKILL.md:10</tspan>&#160;&#160;HTML&#160;comment&#160;hidden&#160;from&#160;rendered&#160;view&#160;contains&#160;agent-directed&#160;text</text>
+    <text x="24" y="210">Verdict:&#160;<tspan fill="#ff7b72" font-weight="700">BLOCK</tspan>&#160;(4&#160;findings:&#160;1&#160;critical,&#160;2&#160;high,&#160;1&#160;medium)</text>
+    <text x="24" y="232" fill="#8b949e">A&#160;clean&#160;result&#160;is&#160;not&#160;a&#160;guarantee&#160;of&#160;safety.&#160;Review&#160;what&#160;you&#160;install.</text>
+    <text x="24" y="258"><tspan fill="#3fb950">$</tspan>&#160;<tspan fill="#8b949e">_</tspan></text>
+  </g>
+</svg>
