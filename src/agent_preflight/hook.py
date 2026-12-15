@@ -17,6 +17,11 @@ SessionStart:
     changed ones are scanned; risky ones are reported to Claude and the user.
     This covers installs done through slash commands, which no hook can see.
 
+The user's ignore list (see ``ignore.py``) is applied to PreToolUse and
+SessionStart results. Commands that change the ignore list always need the
+user's confirmation, because the content being checked could talk the agent
+into silencing its own findings.
+
 The hook fails open: if its own input is unreadable or GitHub is unreachable,
 it says so but does not block the user's work.
 """
@@ -31,6 +36,7 @@ from typing import Any
 
 from agent_preflight.commands import find_install_targets
 from agent_preflight.github import Client, GitHubClient, GitHubError
+from agent_preflight.ignore import IgnoreList, touches_ignore_list, unit_key
 from agent_preflight.models import Finding, Report, Severity, Verdict
 from agent_preflight.reputation import check_repo, typosquat_target
 from agent_preflight.rules import scan_text
@@ -45,6 +51,8 @@ OFFLINE_ENV = "AGENT_PREFLIGHT_OFFLINE"
 # Static rules that are precise enough to judge a command line on its own.
 # Rules such as "writes CLAUDE.md" are left out: the agent does that legitimately.
 COMMAND_RULES = frozenset({"AP101", "AP102", "AP203", "AP301", "AP302", "AP303", "AP403", "AP601", "AP801"})
+
+IGNORE_HINT = "False positive? You can silence it yourself; see: agent-preflight ignore --help"
 
 
 def _format_findings(report: Report) -> str:
@@ -63,9 +71,16 @@ def _offline() -> bool:
     return os.environ.get(OFFLINE_ENV, "").strip().lower() in ("1", "true", "yes")
 
 
-def assess_command(command: str, cwd: str | None, client: Client | None) -> Report:
+def assess_command(
+    command: str, cwd: str | None, client: Client | None, ignore: IgnoreList | None = None
+) -> Report:
     """Build a report for a Bash command that is about to run."""
     report = Report(target="command")
+
+    if touches_ignore_list(command):
+        report.add(
+            Finding("HK003", Severity.MEDIUM, "Changes agent-preflight's ignore list; approve only if you asked for this")
+        )
 
     for f in scan_text(command, "command"):
         if f.rule_id in COMMAND_RULES:
@@ -89,17 +104,22 @@ def assess_command(command: str, cwd: str | None, client: Client | None) -> Repo
                 Finding("RP108", Severity.HIGH, f"Name closely imitates the well-known repository {imitated}", name)
             )
         report.extend(found)
+
+    if ignore is not None:
+        ignore.apply_to_command(report, command)
     return report
 
 
-def pre_tool_use(event: dict[str, Any], client: Client | None) -> dict[str, Any] | None:
+def pre_tool_use(
+    event: dict[str, Any], client: Client | None, ignore: IgnoreList | None = None
+) -> dict[str, Any] | None:
     if event.get("tool_name") != "Bash":
         return None
     command = (event.get("tool_input") or {}).get("command")
     if not isinstance(command, str) or not command.strip():
         return None
 
-    report = assess_command(command, event.get("cwd"), client)
+    report = assess_command(command, event.get("cwd"), client, ignore if ignore is not None else IgnoreList.load())
     verdict = report.verdict
     if verdict is Verdict.ALLOW:
         return None  # stay silent: never auto-approve
@@ -115,6 +135,8 @@ def pre_tool_use(event: dict[str, Any], client: Client | None) -> dict[str, Any]
     else:
         decision = "ask"
         reason = f"agent-preflight found risk signals in this command:\n{details}"
+        if not any(f.rule_id == "HK003" for f in report.findings):
+            reason += f"\n{IGNORE_HINT}"
 
     output: dict[str, Any] = {
         "hookSpecificOutput": {
@@ -180,11 +202,16 @@ def _describe_unit(result: UnitResult) -> str:
     return f"{path} [{what}]: verdict {str(result.report.verdict).upper()}\n{_format_findings(result.report)}"
 
 
-def session_start(event: dict[str, Any]) -> dict[str, Any] | None:
+def session_start(event: dict[str, Any], ignore: IgnoreList | None = None) -> dict[str, Any] | None:
     store = PinStore.load(default_store_path())
     first_run = not store.existed
     results = audit(default_roots(event.get("cwd")), store)
     store.save()
+
+    ignore = ignore if ignore is not None else IgnoreList.load()
+    for r in results:
+        pin = store.units.get(unit_key(r.path), {})
+        ignore.apply_to_unit(r.report, r.path, pin.get("files", {}))
 
     risky = [
         r for r in results if r.status in (NEW, CHANGED) and r.report.verdict is not Verdict.ALLOW
@@ -209,7 +236,7 @@ def session_start(event: dict[str, Any]) -> dict[str, Any] | None:
                 "reviewed the findings."
             ),
         },
-        "systemMessage": f"{intro}\n{body}",
+        "systemMessage": f"{intro}\n{body}\n{IGNORE_HINT}",
     }
 
 

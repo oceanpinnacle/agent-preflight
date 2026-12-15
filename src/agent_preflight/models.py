@@ -56,6 +56,8 @@ class Report:
 
     target: str
     findings: list[Finding] = field(default_factory=list)
+    # Findings hidden by the user's ignore list (counted so nothing vanishes silently).
+    suppressed: int = 0
 
     def add(self, finding: Finding) -> None:
         self.findings.append(finding)

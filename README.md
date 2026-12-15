@@ -15,7 +15,8 @@
   <a href="#-quick-start">Quick start</a> ·
   <a href="#-how-it-works">How it works</a> ·
   <a href="#-what-it-detects">What it detects</a> ·
-  <a href="#-command-line">Command line</a>
+  <a href="#-command-line">Command line</a> ·
+  <a href="#-silencing-false-positives">False positives</a>
 </p>
 
 ---
@@ -136,6 +137,37 @@ Exit codes: `0` no notable risk signals, `1` risk signals found, `2` usage error
 
 The scanner only reads files. It never executes, imports or builds anything
 from the target, and it does not follow symbolic links.
+
+## 🔕 Silencing false positives
+
+Your ignore list lives in your home directory (`~/.agent-preflight/ignore.json`,
+or `$AGENT_PREFLIGHT_HOME`). It is **never** read from a repository or skill
+being checked, so malicious code cannot ship its own exceptions.
+
+```sh
+agent-preflight ignore repo me/my-new-tool          # trust a repo's reputation signals (RPxxx)
+agent-preflight ignore repo me/*                    # ... or every repo of an owner
+agent-preflight ignore url https://example.com/install/   # trust an installer URL for curl-to-shell rules
+agent-preflight ignore skill ~/.claude/skills/x --rule AP301   # accept a finding in an installed skill
+agent-preflight ignore list
+agent-preflight ignore remove 2
+```
+
+Entries are kept narrow on purpose:
+
+- **Skill entries are pinned to the file's current content.** If the file
+  changes, for example in an update, the finding comes back.
+- **Repo entries only cover reputation signals.** Cloned code is still scanned.
+- **URL entries need `https://`.** For shared hosts such as GitHub they need an
+  owner and repository in the path, and every URL in a command must be trusted.
+- **Hidden findings are counted in every report.** Use `--no-ignore` with
+  `scan`, `check` or `audit` to see them.
+- **The hook asks you before the agent can change the list.** A command that
+  changes it always needs your confirmation.
+
+Using the plugin without installing the command-line tool? Run it with
+[uv](https://docs.astral.sh/uv/):
+`uvx --from git+https://github.com/oceanpinnacle/agent-preflight agent-preflight ignore list`
 
 ## ⚠️ What this tool does not do
 

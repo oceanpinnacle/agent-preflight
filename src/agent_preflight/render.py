@@ -23,6 +23,8 @@ def render_text(report: Report) -> str:
         lines.append(f"Verdict: {str(report.verdict).upper()} ({len(report.findings)} findings: {summary})")
     else:
         lines.append("Verdict: ALLOW (no risk signals found)")
+    if report.suppressed:
+        lines.append(f"{report.suppressed} finding(s) hidden by your ignore list (see: agent-preflight ignore list)")
     lines.append(DISCLAIMER)
     return "\n".join(lines)
 
@@ -33,6 +35,7 @@ def render_json(report: Report) -> str:
         "target": report.target,
         "verdict": str(report.verdict),
         "max_severity": str(top) if top is not None else None,
+        "ignored": report.suppressed,
         "findings": [
             {
                 "rule_id": f.rule_id,
