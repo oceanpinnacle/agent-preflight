@@ -71,7 +71,7 @@ def test_password_protected_archive():
 
 
 def test_small_archive_that_unpacks_to_a_lot():
-    for data in (make_zip({"z": b"a" * 9_000_000}), gzip.compress(b"a" * 90_000_000)):
+    for data in (make_zip({"z": b"a" * 17_000_000}), gzip.compress(b"a" * 90_000_000)):
         assert len(data) < 200_000
         assert found(data, "a")[-1][:2] == ("AP909", Severity.MEDIUM)
 
@@ -79,6 +79,11 @@ def test_small_archive_that_unpacks_to_a_lot():
 @pytest.mark.parametrize("head", [b"PK\x03\x04", b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00", b"Rar!\x1a\x07", b"7z\xbc\xaf\x27\x1c"])
 def test_broken_or_closed_archive_is_not_called_clean(head):
     assert [f[:2] for f in found(head + b"broken" * 20, "a")] == [("AP909", Severity.MEDIUM)]
+
+
+def test_large_data_and_media_in_archives_are_no_reason_to_warn():
+    media = make_zip({"a.mp4": b"\0" * 20_000_000, "b.txt": b"words and more words\n" * 200_000})
+    assert found(media, "a.zip") == [("AP909", Severity.INFO, "a.zip")]
 
 
 def test_archive_inside_an_archive():

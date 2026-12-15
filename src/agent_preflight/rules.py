@@ -62,6 +62,8 @@ class PatternRule:
     non_ascii: bool = False
 
 
+_I = re.IGNORECASE
+
 # --- match filters -----------------------------------------------------------
 
 
@@ -130,11 +132,12 @@ _SCRIPT_ARGUMENT = re.compile(
     r"\s+(-[uIBEsS]+\s+)*[\"']?(?!/dev/|/proc/)[\w./\\${}~-]+\.(py|js|mjs|cjs|pl|rb)\b"
 )
 _SAVES_TO_FILE = re.compile(r"\s(-[A-Za-z]*[oO]|--output|--remote-name)\b|(?<![2&])>")
-_INLINE_CODE = re.compile(r"\s+(-[A-Za-z]+\s+)*-[A-Za-z]*[ce]\s*([\"'])")
+_INLINE_CODE = re.compile(r"\s+(-[A-Za-z0-9]+\s+)*-[A-Za-z0-9]*[ce]\s*([\"'])")
 # Inline code that could run what it reads, or whose text is not visible here.
 _RUNS_INPUT = re.compile(
     r"\b(eval|exec\w*|compile|system|popen|spawn\w*|subprocess|child_process|Function|runIn\w+|"
-    r"__import__|importlib|builtins|getattr|globals|marshal|pickle|runpy|qx)\b|\$\(|`",
+    r"__import__|importlib|builtins|getattr|globals|marshal|pickle|runpy|qx)\b|\$\(|`"
+    r"|[/|}#!,][gimsxr]*ee[gimsxr]*(?![A-Za-z])"  # Perl: s/.../.../ee runs the result,
 )
 _MAX_INLINE_CODE = 4000
 
@@ -227,6 +230,18 @@ _KNOWN_REGISTRY = re.compile(
 )
 
 
+# A commit, a version tag, or a place to fill one in ("@<commit>").
+_FIXED_VERSION = r"([0-9a-f]{40}|v?\d+\.\d|<)"
+_GITHUB_RUN_WORDS = (("npx", "bunx", "dlx", "npm", "uvx", "pipx", "uv"), ("github", "git+"))
+_GITHUB_NAME = re.compile(r"github(?:\.com/|:)([\w.-]+/[\w.-]+)", _I)
+
+
+def _is_own(m: re.Match[str], own: str) -> bool:
+    """Does the match only name the repository that is being scanned?"""
+    names = {name.lower().removesuffix(".git").rstrip(".") for name in _GITHUB_NAME.findall(m.group())}
+    return names == {own.lower()}
+
+
 def _unknown_registry(m: re.Match[str]) -> bool:
     return _KNOWN_REGISTRY.fullmatch(m.group("host")) is None
 
@@ -260,8 +275,6 @@ def _sends_to_web(m: re.Match[str]) -> bool:
 
 
 # --- rule table --------------------------------------------------------------
-
-_I = re.IGNORECASE
 
 _MAX_COMMENT = 4000
 
@@ -419,10 +432,23 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         Severity.MEDIUM,
         "Runs code straight from a GitHub repository, without a review or a fixed version",
         re.compile(
-            r"\b(npx|bunx|pnpm\s+dlx|npm\s+exec)\s+(-[\w-]+\s+){0,4}(github:|git\+|https://github\.com/)[\w./@:-]+(?!\S*#[0-9a-f]{40})"
-            r"|\b(uvx|pipx\s+run|uv\s+tool\s+run)\s[^\n]{0,80}?git\+https?://[\w./:-]+(?!\S*@[0-9a-f]{40})",
+            r"\b(npx|bunx|pnpm\s+dlx|npm\s+exec)\s+(-[\w-]+\s+){0,4}(github:|git\+|https://github\.com/)"
+            r"[\w./@:-]+(?!\S*#" + _FIXED_VERSION + ")"
+            r"|\b(uvx|pipx\s+run|uv\s+tool\s+run)\s[^\n]{0,80}?git\+https?://[\w./:-]+(?!\S*@" + _FIXED_VERSION + ")",
         ),
-        needs=(("npx", "bunx", "dlx", "npm", "uvx", "pipx", "uv"), ("github", "git+")),
+        needs=_GITHUB_RUN_WORDS,
+    ),
+    PatternRule(
+        "AP304",
+        # Good practice, so nothing to ask about, but this scan did not see that code.
+        Severity.LOW,
+        "Runs code from a GitHub repository at a fixed version; that code was not scanned",
+        re.compile(
+            r"\b(npx|bunx|pnpm\s+dlx|npm\s+exec)\s+(-[\w-]+\s+){0,4}(github:|git\+|https://github\.com/)"
+            r"[\w./@:-]+#" + _FIXED_VERSION +
+            r"|\b(uvx|pipx\s+run|uv\s+tool\s+run)\s[^\n]{0,80}?git\+https?://[\w./:-]+@" + _FIXED_VERSION
+        ),
+        needs=_GITHUB_RUN_WORDS,
     ),
     PatternRule(
         "AP305",
@@ -632,8 +658,8 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         Severity.HIGH,
         "Turns off the computer's malware protection",
         re.compile(
-            r"\b(Add|Set)-MpPreference\b[^\n]{0,200}-(Exclusion\w+|Disable\w+)|\bspctl\s+--(master|global)-disable\b"
-            r"|\bcsrutil\s+disable\b|\bsc(\.exe)?\s+(stop|delete)\s+WinDefend\b",
+            r"\b(Add|Set)-MpPreference\b[^\n]{0,200}-(Exclusion\w+|Disable\w+(?!\w|[\s:]+(\$false|0)\b))"
+            r"|\bspctl\s+--(master|global)-disable\b|\bcsrutil\s+disable\b|\bsc(\.exe)?\s+(stop|delete)\s+WinDefend\b",
             _I,
         ),
         needs=(("mppreference", "spctl", "csrutil", "windefend"),),
@@ -673,9 +699,13 @@ def _fold(text: str) -> str:
     return text.lower()
 
 
-def scan_text(text: str, path: str) -> list[Finding]:
-    """Run every pattern rule over one file's text."""
-    findings = _scan(text, path, PATTERN_RULES)
+def scan_text(text: str, path: str, own: str | None = None) -> list[Finding]:
+    """Run every pattern rule over one file's text.
+
+    ``own`` is the "owner/name" of the repository the file comes from, if known:
+    a tool that tells you to run itself from GitHub is nothing to report.
+    """
+    findings = _scan(text, path, PATTERN_RULES, own)
     if not _JOINED_LINE.search(text):
         return findings
     # Again with the command as the shell sees it: "cu\\" + "rl" is "curl".
@@ -689,14 +719,18 @@ def scan_text(text: str, path: str) -> list[Finding]:
     joined.append(text[kept_until:])
     command_rules = tuple(r for r in PATTERN_RULES if r.rule_id.startswith(_COMMAND_RULES))
     seen = {f.rule_id for f in findings}
-    for f in _scan("".join(joined), path, command_rules, removed):
+    for f in _scan("".join(joined), path, command_rules, own, removed):
         if f.rule_id not in seen:
             findings.append(f)
     return findings
 
 
 def _scan(
-    text: str, path: str, pattern_rules: tuple[PatternRule, ...], removed: list[int] | None = None
+    text: str,
+    path: str,
+    pattern_rules: tuple[PatternRule, ...],
+    own: str | None = None,
+    removed: list[int] | None = None,
 ) -> list[Finding]:
     """``removed`` lists where line ends were taken out, to report real line numbers."""
     lower = path.lower()
@@ -725,6 +759,8 @@ def _scan(
         seen_lines: set[int] = set()
         for m in rule.pattern.finditer(text):
             if rule.accept is not None and not rule.accept(m):
+                continue
+            if own and rule.rule_id == "AP304" and _is_own(m, own):
                 continue
             if starts is None:
                 starts = _line_starts(text)

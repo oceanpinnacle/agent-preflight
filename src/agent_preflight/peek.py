@@ -192,8 +192,9 @@ def worker(args: list[str]) -> None:
 
     autoruns = find_autoruns(contents, read)
     say({"total": total, "certain": certain, "autoruns": [[a.when, a.what, a.file] for a in autoruns]})
+    own = target.repo.full_name
     for name in sorted(contents, key=priority):
-        say({"findings": [f.to_dict() for f in scan_bytes(contents[name], name, FULL_FILE_BYTES, shipped=True)]})
+        say({"findings": [f.to_dict() for f in scan_bytes(contents[name], name, FULL_FILE_BYTES, shipped=True, own=own)]})
 
 
 @dataclass

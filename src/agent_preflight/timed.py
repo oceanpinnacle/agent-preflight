@@ -86,15 +86,19 @@ class TimedScan:
 
 
 def _scan_worker(args: list[str]) -> None:
+    own = args[1] if len(args) > 1 else None
     files, walk_findings = walk_files(Path(args[0]), max_files=None)
     say({"total": len(files), "findings": [f.to_dict() for f in walk_findings]})
     for path, rel in sorted(files, key=lambda item: priority(item[1])):
-        say({"findings": [f.to_dict() for f in scan_file(path, rel, FULL_FILE_BYTES, shipped=True)]})
+        say({"findings": [f.to_dict() for f in scan_file(path, rel, FULL_FILE_BYTES, shipped=True, own=own)]})
 
 
-def timed_scan(target: str, seconds: float) -> TimedScan:
-    """Scan ``target`` for at most ``seconds``, riskiest files first."""
-    lines, complete = run_limited("scan", [target], seconds)
+def timed_scan(target: str, seconds: float, own: str | None = None) -> TimedScan:
+    """Scan ``target`` for at most ``seconds``, riskiest files first.
+
+    ``own`` is the "owner/name" it was cloned from, if known.
+    """
+    lines, complete = run_limited("scan", [target, own] if own else [target], seconds)
     report = Report(target=target)
     for line in lines:
         report.extend(_findings(line["findings"]))

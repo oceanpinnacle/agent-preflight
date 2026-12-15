@@ -26,7 +26,7 @@ from typing import Callable
 from agent_preflight import rules
 from agent_preflight.autorun import MAX_CONFIG_BYTES, find_autoruns
 from agent_preflight.models import Finding, Report, Severity
-from agent_preflight.opaque import MAX_ARCHIVE_BYTES, READ_WHOLE, check_binary, is_binary
+from agent_preflight.opaque import MAX_ARCHIVE_BYTES, MAX_MEMBER_BYTES, READ_WHOLE, check_binary, is_binary
 
 # Limits for the session-start audit, which must stay quick. A scan of one
 # target reads every file, up to a size no instruction or script ever has.
@@ -71,8 +71,13 @@ def _size(count: int) -> str:
     return f"{count // (1024 * 1024)} MB"
 
 
-def scan_file(path: Path, rel: str, max_bytes: int = MAX_FILE_BYTES, *, shipped: bool = False) -> list[Finding]:
-    """Apply the static rules to one file. ``rel`` is the name used in findings."""
+def scan_file(
+    path: Path, rel: str, max_bytes: int = MAX_FILE_BYTES, *, shipped: bool = False, own: str | None = None
+) -> list[Finding]:
+    """Apply the static rules to one file. ``rel`` is the name used in findings.
+
+    ``own``: see ``rules.scan_text``; ``shipped``: see ``opaque.check_binary``.
+    """
     try:
         with path.open("rb") as fh:
             data = fh.read(8192)
@@ -82,16 +87,22 @@ def scan_file(path: Path, rel: str, max_bytes: int = MAX_FILE_BYTES, *, shipped:
                 data += fh.read(MAX_ARCHIVE_BYTES + 1 - len(data))
     except OSError:
         return [Finding("AP904", Severity.INFO, "File could not be read", rel)]
-    return scan_bytes(data, rel, max_bytes, shipped=shipped)
+    return scan_bytes(data, rel, max_bytes, shipped=shipped, own=own)
 
 
 def scan_bytes(
-    data: bytes, rel: str, max_bytes: int = MAX_FILE_BYTES, *, shipped: bool = False, nested: bool = False
+    data: bytes,
+    rel: str,
+    max_bytes: int = MAX_FILE_BYTES,
+    *,
+    shipped: bool = False,
+    nested: bool = False,
+    own: str | None = None,
 ) -> list[Finding]:
     """``scan_file`` for content that is already in memory."""
     if is_binary(data):
         def scan_member(content: bytes, name: str) -> list[Finding]:
-            return scan_bytes(content, name, max_bytes, shipped=True, nested=True)
+            return scan_bytes(content, name, max(max_bytes, MAX_MEMBER_BYTES), shipped=True, nested=True, own=own)
 
         return check_binary(data, rel, scan_member, nested=nested, shipped=shipped)
 
@@ -103,19 +114,19 @@ def scan_bytes(
     elif hashlib.sha256(data).hexdigest() in known_file_hashes():
         return [Finding("AP906", Severity.INFO, "Unchanged agent-preflight file with sample patterns; not scanned", rel)]
 
-    findings.extend(_scan_long_text(data.decode("utf-8", errors="replace"), rel))
+    findings.extend(_scan_long_text(data.decode("utf-8", errors="replace"), rel, own))
     return findings
 
 
-def _scan_long_text(text: str, rel: str) -> list[Finding]:
+def _scan_long_text(text: str, rel: str, own: str | None) -> list[Finding]:
     """``rules.scan_text`` in pieces, so a very long file needs little memory."""
     if len(text) <= CHUNK:
-        return rules.scan_text(text, rel)
+        return rules.scan_text(text, rel, own)
     findings: dict[tuple[str, int | None], Finding] = {}
     per_rule: Counter[str] = Counter()
     start = lines_before = 0
     while True:
-        for f in rules.scan_text(text[start : start + CHUNK], rel):
+        for f in rules.scan_text(text[start : start + CHUNK], rel, own):
             f = replace(f, line=None if f.line is None else f.line + lines_before)
             if (f.rule_id, f.line) not in findings and per_rule[f.rule_id] < rules.MAX_PER_RULE_PER_FILE:
                 findings[f.rule_id, f.line] = f
@@ -220,9 +231,16 @@ def priority(rel: str) -> tuple[int, int, str]:
 
 
 def scan_path(
-    target: str | os.PathLike[str], *, max_files: int | None = None, max_bytes: int = FULL_FILE_BYTES
+    target: str | os.PathLike[str],
+    *,
+    max_files: int | None = None,
+    max_bytes: int = FULL_FILE_BYTES,
+    own: str | None = None,
 ) -> Report:
-    """Scan a directory (or a single file) to the end and return a report."""
+    """Scan a directory (or a single file) to the end and return a report.
+
+    ``own`` is the "owner/name" of the GitHub repository it comes from, if known.
+    """
     root = Path(target)
     if not root.exists():
         raise FileNotFoundError(str(root))
@@ -234,7 +252,7 @@ def scan_path(
         files, walk_findings = walk_files(root, max_files)
         report.extend(walk_findings)
     for path, rel in files:
-        report.extend(scan_file(path, rel, max_bytes))
+        report.extend(scan_file(path, rel, max_bytes, own=own))
     report.extend(rules.correlate(report.findings))
     report.autoruns = find_autoruns([rel for _, rel in files], _reader(files))
     return report

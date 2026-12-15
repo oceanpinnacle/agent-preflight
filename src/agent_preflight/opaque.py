@@ -38,7 +38,7 @@ READ_WHOLE = (*ZIP_MAGIC, *_COMPRESSED)
 # Enough for real documents and bundles; larger ones count as not checked.
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 _MAX_MEMBERS = 2000
-_MAX_MEMBER_BYTES = 2 * 1024 * 1024
+MAX_MEMBER_BYTES = 16 * 1024 * 1024
 _MAX_TOTAL_BYTES = 64 * 1024 * 1024
 _MAX_FINDINGS = 20
 _DOCUMENT = re.compile(r"\.(docx|xlsx|pptx|dotx|xltx|potx|odt|ods|odp|epub)$", re.I)
@@ -152,9 +152,11 @@ def _archive(data: bytes, rel: str, scan: Scan) -> list[Finding]:
     try:
         for member, fh in members:
             count += 1
-            content = fh.read(_MAX_MEMBER_BYTES + 1)
+            content = fh.read(8192)
+            if not is_binary(content):  # images, sound and programs are recognized by their start
+                content += fh.read(MAX_MEMBER_BYTES + 1 - len(content))
             total += len(content)
-            if count > _MAX_MEMBERS or total > _MAX_TOTAL_BYTES or len(content) > _MAX_MEMBER_BYTES:
+            if count > _MAX_MEMBERS or total > _MAX_TOTAL_BYTES or len(content) > MAX_MEMBER_BYTES:
                 return [*findings, unread]
             name = f"{rel}/{member}"
             if is_document and name.lower().endswith((".xml", ".html", ".xhtml")):

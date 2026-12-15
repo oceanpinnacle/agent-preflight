@@ -277,7 +277,7 @@ def post_tool_use(event: dict[str, Any]) -> dict[str, Any] | None:
     for target in find_install_targets(command, event.get("cwd"), shell):
         if target.kind != "git-clone" or not target.destination or not os.path.isdir(target.destination):
             continue
-        scan = timed_scan(target.destination, deadline - time.monotonic())
+        scan = timed_scan(target.destination, deadline - time.monotonic(), own=target.repo.full_name)
         if scan.complete and scan.report.verdict is Verdict.ALLOW:
             continue
         verdict = f"verdict {str(scan.report.verdict).upper()}"

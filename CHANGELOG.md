@@ -27,6 +27,9 @@ All notable changes to this project are documented here. The format follows
   `.env` file away (`AP603`, `AP604`), and turning off malware protection
   (`AP802`, `AP803`).
 - Commands split over several lines with a backslash are checked as one.
+- The new rules were tuned on 24,452 public skills: turning malware protection
+  on, a repository that runs its own code and large data files in archives are
+  not reported, and code from GitHub at a fixed version is only listed.
 - `gh skill install` and `npx github:owner/repo` are checked before they run.
 - `scan` lists what runs, or is allowed to run, without asking you: plugin
   hooks, MCP and language servers, monitors, commands inside skills,
