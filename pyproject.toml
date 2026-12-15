@@ -1,6 +1,6 @@
 [project]
 name = "agent-preflight"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Pre-install safety checks for AI agent skills and GitHub repositories"
 readme = "README.md"
 license = "Apache-2.0"

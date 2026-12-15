@@ -1,0 +1,51 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-14
+
+First release.
+
+### Claude Code plugin
+
+- **Install interception** (`PreToolUse`, Bash and PowerShell): finds code a
+  command is about to fetch from GitHub (`git clone`, `gh repo clone`,
+  `npx skills add`, `claude plugin marketplace add`, `pip`/`npm`/`uvx`
+  installs from GitHub) and checks it before it runs. Risky commands need your
+  confirmation; strong signals are denied. The hook never auto-approves.
+- **Post-clone scan** (`PostToolUse`): scans a freshly cloned repository and
+  warns before its code is used.
+- **Installed skill audit** (`SessionStart`): pins every installed skill and
+  plugin by file hashes, scans new ones in full and updated ones only in the
+  changed files. Covers `/plugin install`, which hooks cannot see.
+- **`/agent-preflight:check`** skill to check a repository or folder on demand.
+
+### Checks
+
+- Static rules for hidden text, prompt injection, download-and-run, obfuscation,
+  credential access, exfiltration endpoints, persistence and destructive
+  commands, plus a combined credential-theft signal.
+- GitHub reputation signals: repository and owner age, star inflation,
+  look-alike names of well-known skill repositories, open malware reports,
+  archived and unlicensed repositories.
+- Reports never quote scanned content.
+
+### Command line
+
+- `agent-preflight scan`, `check`, `audit` and `ignore`, with JSON output and
+  stable exit codes.
+- A user-owned ignore list for false positives, never read from scanned code.
+  Skill entries are pinned to file content.
+
+### Other
+
+- Reputation results are cached for 6 hours; GitHub lookups pause while the
+  rate limit is used up or GitHub is unreachable.
+- Standard library only; Python 3.10 or later.
+
+[Unreleased]: https://github.com/oceanpinnacle/agent-preflight/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/oceanpinnacle/agent-preflight/releases/tag/v0.1.0
