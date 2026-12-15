@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15
+
 ### Added
 
 - `PRIVACY.md`, and README sections with examples, privacy, troubleshooting
@@ -63,5 +65,6 @@ First release.
   rate limit is used up or GitHub is unreachable.
 - Standard library only; Python 3.10 or later.
 
-[Unreleased]: https://github.com/oceanpinnacle/agent-preflight/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/oceanpinnacle/agent-preflight/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/oceanpinnacle/agent-preflight/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/oceanpinnacle/agent-preflight/releases/tag/v0.1.0

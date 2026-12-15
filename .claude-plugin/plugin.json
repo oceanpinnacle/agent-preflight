@@ -1,6 +1,6 @@
 {
   "name": "agent-preflight",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Checks GitHub repositories and agent skills for risk signals before Claude Code installs or runs them",
   "author": {
     "name": "oceanpinnacle"
