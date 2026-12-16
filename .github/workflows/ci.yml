@@ -13,6 +13,7 @@ on:
       - "README.md"
       - "docs/**"
       - "LICENSE"
+  workflow_dispatch:
 
 # Read-only token: tests never need to write to the repository.
 permissions:
